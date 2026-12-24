@@ -1,0 +1,76 @@
+"""Read a trace file."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Annotated
+
+import typer
+
+from llmtrace.render import as_html, as_text, duration, when
+from llmtrace.store import Store, TraceNotFound
+
+app = typer.Typer(no_args_is_help=True, add_completion=False, help=__doc__)
+
+Db = Annotated[Path, typer.Option("--db", help="Trace file")]
+TraceId = Annotated[str, typer.Argument(help="Trace id, its first characters, or latest")]
+DEFAULT_DB = Path("traces.sqlite3")
+
+
+def _open(path: Path) -> Store:
+    if not path.exists():
+        typer.echo(f"{path} not found", err=True)
+        raise typer.Exit(2)
+    return Store(path)
+
+
+def _spans(path: Path, trace_id: str) -> list[dict]:
+    try:
+        return _open(path).trace(trace_id)
+    except TraceNotFound as error:
+        typer.echo(str(error), err=True)
+        raise typer.Exit(1) from error
+
+
+@app.command(name="list")
+def list_traces(db: Db = DEFAULT_DB, limit: int = 20) -> None:
+    """The latest traces."""
+    for t in _open(db).traces(limit):
+        failed = f", {t['failed_spans']} failed" if t["failed_spans"] else ""
+        typer.echo(
+            f"{t['trace_id'][:8]}  {when(t['start_ns'])}  {duration(t['duration_ns']):>8}  "
+            f"{t['name']}  ({t['spans']} spans, {t['llm_calls']} model calls, "
+            f"{t['input_tokens']:,} in, {t['output_tokens']:,} out{failed})"
+        )
+
+
+@app.command()
+def show(trace_id: TraceId = "latest", db: Db = DEFAULT_DB) -> None:
+    """One trace as an indented tree."""
+    typer.echo(as_text(_spans(db, trace_id)))
+
+
+@app.command()
+def html(
+    trace_id: TraceId = "latest",
+    db: Db = DEFAULT_DB,
+    out: Annotated[Path, typer.Option("--out", "-o")] = Path("trace.html"),
+) -> None:
+    """One trace as a single HTML file."""
+    out.write_text(as_html(_spans(db, trace_id)), encoding="utf-8")
+    typer.echo(f"saved {out}")
+
+
+@app.command()
+def stats(db: Db = DEFAULT_DB) -> None:
+    """Calls, failures and latency for every span name."""
+    typer.echo(f"{'kind':<6}{'name':<28}{'calls':>7}{'failed':>8}{'p50':>10}{'p95':>10}")
+    for s in _open(db).stats():
+        typer.echo(
+            f"{s['kind']:<6}{s['name']:<28}{s['calls']:>7}{s['failed']:>8}"
+            f"{duration(s['p50_ns']):>10}{duration(s['p95_ns']):>10}"
+        )
+
+
+if __name__ == "__main__":
+    app()
