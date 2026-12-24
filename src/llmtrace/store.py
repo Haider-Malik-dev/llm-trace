@@ -1,0 +1,143 @@
+"""One SQLite table of finished spans."""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+import threading
+from collections.abc import Iterable
+from pathlib import Path
+from typing import Any
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS spans (
+    span_id     TEXT PRIMARY KEY,
+    trace_id    TEXT NOT NULL,
+    parent_id   TEXT,
+    name        TEXT NOT NULL,
+    kind        TEXT NOT NULL,
+    start_ns    INTEGER NOT NULL,
+    duration_ns INTEGER NOT NULL,
+    error       TEXT,
+    attributes  TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS spans_by_trace ON spans (trace_id, start_ns);
+CREATE INDEX IF NOT EXISTS roots_by_time ON spans (start_ns) WHERE parent_id IS NULL;
+"""
+
+COLUMNS = "span_id, trace_id, parent_id, name, kind, start_ns, duration_ns, error, attributes"
+
+
+class TraceNotFound(LookupError):
+    """No trace has this id, or the shortened id matches more than one."""
+
+
+class Store:
+    """Safe to share between threads: every use of the connection holds the lock."""
+
+    def __init__(self, path: Path | str) -> None:
+        self._lock = threading.Lock()
+        self._db = sqlite3.connect(path, check_same_thread=False, timeout=10)
+        self._db.row_factory = sqlite3.Row
+        with self._lock, self._db:
+            self._db.execute("PRAGMA journal_mode = WAL")
+            self._db.execute("PRAGMA synchronous = NORMAL")
+            self._db.executescript(SCHEMA)
+
+    def write(self, rows: Iterable[tuple]) -> None:
+        with self._lock, self._db:
+            self._db.executemany(f"INSERT INTO spans ({COLUMNS}) VALUES (?,?,?,?,?,?,?,?,?)", rows)
+
+    def _query(self, sql: str, *params: Any) -> list[dict]:
+        with self._lock:
+            rows = [dict(r) for r in self._db.execute(sql, params)]
+        for row in rows:
+            if "attributes" in row:
+                row["attributes"] = json.loads(row["attributes"])
+        return rows
+
+    def traces(self, limit: int = 20) -> list[dict]:
+        """The latest traces, newest first, with totals over all their spans."""
+        return self._query(
+            """
+            SELECT r.trace_id, r.name, r.start_ns, r.duration_ns, r.error,
+                   COUNT(*) AS spans,
+                   SUM(s.error IS NOT NULL) AS failed_spans,
+                   SUM(s.kind = 'llm') AS llm_calls,
+                   SUM(COALESCE(json_extract(s.attributes, '$.input_tokens'), 0)) AS input_tokens,
+                   SUM(COALESCE(json_extract(s.attributes, '$.output_tokens'), 0)) AS output_tokens
+            FROM spans r JOIN spans s ON s.trace_id = r.trace_id
+            WHERE r.parent_id IS NULL
+            GROUP BY r.span_id ORDER BY r.start_ns DESC LIMIT ?
+            """,
+            limit,
+        )
+
+    def trace(self, trace_id: str) -> list[dict]:
+        """Every span of one trace in tree order, each with its ``depth``.
+
+        ``trace_id`` may be shortened as long as it matches one trace. ``latest`` works too.
+        """
+        if trace_id == "latest":
+            found = self.traces(limit=1)
+        else:
+            found = self._query(
+                "SELECT DISTINCT trace_id FROM spans WHERE substr(trace_id, 1, ?) = ? LIMIT 2",
+                len(trace_id),
+                trace_id,
+            )
+        if len(found) != 1 or not trace_id:
+            raise TraceNotFound(f"{trace_id!r} matches {'several traces' if found else 'no trace'}")
+        spans = self._query(
+            f"SELECT {COLUMNS} FROM spans WHERE trace_id = ? ORDER BY start_ns, rowid DESC",
+            found[0]["trace_id"],
+        )
+        return _tree_order(spans)
+
+    def stats(self) -> list[dict]:
+        """Calls, failures, tokens and latency for every span name."""
+        rows = self._query("SELECT name, kind, duration_ns, error, attributes FROM spans")
+        groups: dict[tuple[str, str], list[dict]] = {}
+        for row in rows:
+            groups.setdefault((row["kind"], row["name"]), []).append(row)
+        result = []
+        for (kind, name), items in sorted(groups.items()):
+            times = sorted(i["duration_ns"] for i in items)
+            result.append(
+                {
+                    "kind": kind,
+                    "name": name,
+                    "calls": len(items),
+                    "failed": sum(i["error"] is not None for i in items),
+                    "p50_ns": percentile(times, 50),
+                    "p95_ns": percentile(times, 95),
+                    "input_tokens": sum(i["attributes"].get("input_tokens", 0) for i in items),
+                    "output_tokens": sum(i["attributes"].get("output_tokens", 0) for i in items),
+                }
+            )
+        return result
+
+    def close(self) -> None:
+        with self._lock:
+            self._db.close()
+
+
+def percentile(ordered: list[int], p: int) -> int:
+    """Nearest-rank percentile, so the answer is always a duration that happened."""
+    rank = -(-p * len(ordered) // 100)
+    return ordered[max(rank, 1) - 1]
+
+
+def _tree_order(spans: list[dict]) -> list[dict]:
+    children: dict[str | None, list[dict]] = {}
+    known = {s["span_id"] for s in spans}
+    for span in spans:
+        # A parent that never finished (the process was killed) leaves its children behind.
+        parent = span["parent_id"] if span["parent_id"] in known else None
+        children.setdefault(parent, []).append(span)
+    ordered, stack = [], [(s, 0) for s in reversed(children.get(None, []))]
+    while stack:
+        span, depth = stack.pop()
+        ordered.append({**span, "depth": depth})
+        stack += [(s, depth + 1) for s in reversed(children.get(span["span_id"], []))]
+    return ordered

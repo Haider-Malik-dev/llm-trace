@@ -1,0 +1,128 @@
+import asyncio
+import contextvars
+from concurrent.futures import ThreadPoolExecutor
+
+import pytest
+
+from llmtrace import Store, Tracer
+from llmtrace.tracer import MAX_CONTENT, content
+
+
+def shape(spans):
+    return [(s["depth"], s["name"]) for s in spans]
+
+
+def test_nesting_follows_the_calls(tracer):
+    @tracer.trace(kind="tool")
+    def lookup():
+        with tracer.span("query"):
+            pass
+
+    with tracer.span("root"):
+        lookup()
+        lookup()
+    spans = tracer.store.trace("latest")
+    assert shape(spans) == [(0, "root"), (1, "lookup"), (2, "query"), (1, "lookup"), (2, "query")]
+    assert spans[1]["kind"] == "tool"
+
+
+def test_each_root_starts_its_own_trace(tracer):
+    for name in ("first", "second"):
+        with tracer.span(name):
+            pass
+    assert [t["name"] for t in tracer.store.traces()] == ["second", "first"]
+
+
+def test_exception_is_recorded_and_raised(tracer):
+    with pytest.raises(ValueError, match="secret"), tracer.span("root"), tracer.span("child"):
+        raise ValueError("secret detail")
+    root, child = tracer.store.trace("latest")
+    assert root["error"] == child["error"] == "ValueError"
+    with tracer.span("after"):
+        pass
+    assert tracer.store.trace("latest")[0]["parent_id"] is None
+
+
+def test_async_tasks_keep_their_own_parent(tracer):
+    @tracer.trace
+    async def inner():
+        await asyncio.sleep(0.001)
+
+    async def branch(name):
+        with tracer.span(name):
+            await inner()
+
+    async def main():
+        with tracer.span("root"):
+            await asyncio.gather(branch("a"), branch("b"))
+
+    asyncio.run(main())
+    spans = tracer.store.trace("latest")
+    parents = {s["span_id"]: s["name"] for s in spans}
+    inners = [s for s in spans if s["name"] == "inner"]
+    assert {parents[s["parent_id"]] for s in inners} == {"a", "b"}
+
+
+def test_threads_join_the_trace_with_a_copied_context(tracer):
+    @tracer.trace
+    def work():
+        pass
+
+    with tracer.span("root"), ThreadPoolExecutor(4) as pool:
+        contexts = [contextvars.copy_context() for _ in range(20)]
+        list(pool.map(lambda c: c.run(work), contexts))
+    assert len(tracer.store.trace("latest")) == 21
+
+
+def test_content_is_off_by_default(tracer):
+    @tracer.trace
+    def greet(name):
+        return f"hello {name}"
+
+    assert greet("Priya") == "hello Priya"
+    assert tracer.store.trace("latest")[0]["attributes"] == {}
+
+
+def test_content_when_asked_for(tmp_path):
+    tracer = Tracer(tmp_path / "c.sqlite3", capture_content=True)
+
+    @tracer.trace
+    def greet(name):
+        return f"hello {name}"
+
+    greet("Priya")
+    attributes = tracer.store.trace("latest")[0]["attributes"]
+    assert "Priya" in attributes["input"]
+    assert attributes["output"] == "hello Priya"
+    tracer.close()
+
+
+def test_long_content_is_cut():
+    text = content("x" * (MAX_CONTENT + 5))
+    assert text.endswith("[5 more characters]")
+
+
+def test_unusual_attribute_values_do_not_break_the_app(tracer):
+    with tracer.span("root", thing=object()):
+        pass
+    assert "object" in tracer.store.trace("latest")[0]["attributes"]["thing"]
+
+
+def test_generators_are_refused(tracer):
+    with pytest.raises(TypeError, match="generator"):
+
+        @tracer.trace
+        def numbers():
+            yield 1
+
+
+def test_closing_early_keeps_finished_spans_and_ignores_late_ones(tmp_path):
+    tracer = Tracer(tmp_path / "x.sqlite3")
+    with tracer.span("root") as root:
+        with tracer.span("finished child"):
+            pass
+        tracer.close()
+        tracer.close()
+    store = Store(tmp_path / "x.sqlite3")
+    assert shape(store.trace(root.trace_id)) == [(0, "finished child")]
+    store.close()

@@ -1,0 +1,36 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "llm-trace"
+version = "0.1.0"
+description = "Local tracing for LLM apps: nested spans for model and tool calls in SQLite, with a terminal view and a self-contained HTML timeline."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Haider Malik" }]
+requires-python = ">=3.12"
+dependencies = ["typer>=0.15"]
+
+[project.optional-dependencies]
+dev = ["anthropic>=2.22,<3", "httpx2>=2.0", "pytest>=8.0", "ruff>=0.8"]
+
+[project.scripts]
+llmtrace = "llmtrace.cli:app"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "SIM", "RUF"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["llmtrace", "tests"]

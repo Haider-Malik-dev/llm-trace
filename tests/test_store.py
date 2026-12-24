@@ -1,0 +1,41 @@
+import pytest
+
+from llmtrace.store import TraceNotFound, percentile
+
+
+def test_percentile_is_a_value_that_happened():
+    times = list(range(1, 101))
+    assert percentile(times, 50) == 50
+    assert percentile(times, 95) == 95
+    assert percentile([7], 95) == 7
+    assert percentile([1, 9], 50) == 1
+
+
+def test_short_ids(tracer):
+    for _ in range(40):  # more traces than hex digits, so one character is ambiguous
+        with tracer.span("root"):
+            pass
+    full = tracer.store.traces(1)[0]["trace_id"]
+    assert tracer.store.trace(full[:12])[0]["trace_id"] == full
+    counts = {}
+    for t in tracer.store.traces(40):
+        counts[t["trace_id"][0]] = counts.get(t["trace_id"][0], 0) + 1
+    shared = max(counts, key=counts.get)
+    with pytest.raises(TraceNotFound, match="several"):
+        tracer.store.trace(shared)
+    for bad in ("zzz", "%", ""):
+        with pytest.raises(TraceNotFound):
+            tracer.store.trace(bad)
+
+
+def test_totals_and_stats(tracer):
+    with tracer.span("root"):
+        with tracer.span("m", "llm", input_tokens=10, output_tokens=2):
+            pass
+        with pytest.raises(KeyError), tracer.span("m", "llm", input_tokens=5, output_tokens=1):
+            raise KeyError
+    (trace,) = tracer.store.traces()
+    assert (trace["spans"], trace["llm_calls"], trace["failed_spans"]) == (3, 2, 1)
+    assert (trace["input_tokens"], trace["output_tokens"]) == (15, 3)
+    model = next(s for s in tracer.store.stats() if s["name"] == "m")
+    assert (model["calls"], model["failed"], model["input_tokens"]) == (2, 1, 15)

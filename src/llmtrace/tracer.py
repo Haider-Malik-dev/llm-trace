@@ -1,0 +1,165 @@
+"""Spans: named, timed pieces of work that know which span they ran inside."""
+
+from __future__ import annotations
+
+import atexit
+import functools
+import inspect
+import json
+import secrets
+import threading
+import time
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
+from pathlib import Path
+from typing import Any
+
+from llmtrace.store import Store
+
+FLUSH_AT = 100
+MAX_CONTENT = 20_000
+
+
+class Span:
+    """The span a ``with`` block is recording. Use ``set`` to add attributes."""
+
+    __slots__ = ("attributes", "error", "kind", "name", "parent_id", "span_id", "trace_id")
+
+    def __init__(self, name: str, kind: str, parent: Span | None, attributes: dict) -> None:
+        self.span_id = secrets.token_hex(8)
+        self.trace_id = parent.trace_id if parent else secrets.token_hex(16)
+        self.parent_id = parent.span_id if parent else None
+        self.name = name
+        self.kind = kind
+        self.attributes = attributes
+        self.error: str | None = None
+
+    def set(self, **attributes: Any) -> None:
+        self.attributes.update(attributes)
+
+
+class Tracer:
+    """Records spans to a SQLite file.
+
+    Prompts, tool arguments and results are only stored with ``capture_content=True``. They
+    tend to hold customer data, and a trace file is easy to share by accident.
+    """
+
+    def __init__(self, path: Path | str = "traces.sqlite3", capture_content: bool = False) -> None:
+        self.capture_content = capture_content
+        self.store = Store(path)
+        self._current: ContextVar[Span | None] = ContextVar("llmtrace_span", default=None)
+        self._buffer: list[tuple] = []
+        self._lock = threading.Lock()
+        self._closed = False
+        atexit.register(self.close)
+
+    @contextmanager
+    def span(self, name: str, kind: str = "step", **attributes: Any) -> Iterator[Span]:
+        """Record the ``with`` block. An exception is noted on the span and raised again."""
+        span = Span(name, kind, self._current.get(), attributes)
+        token = self._current.set(span)
+        start_ns = time.time_ns()
+        started = time.perf_counter_ns()
+        try:
+            yield span
+        except BaseException as error:
+            span.error = _describe(error, self.capture_content)
+            raise
+        finally:
+            duration = time.perf_counter_ns() - started
+            self._current.reset(token)
+            self._record(span, start_ns, duration)
+
+    def trace[F: Callable](self, name: str | F | None = None, kind: str = "step") -> F:
+        """Decorator form of ``span`` for functions and coroutines."""
+        if callable(name):
+            return self.trace()(name)
+
+        def decorate(fn: F) -> F:
+            if inspect.isgeneratorfunction(fn) or inspect.isasyncgenfunction(fn):
+                raise TypeError(f"{fn.__qualname__} is a generator, use tracer.span inside it")
+            label = name or fn.__name__
+
+            def before(span: Span, args: tuple, kwargs: dict) -> None:
+                if self.capture_content:
+                    span.set(input=content({"args": args, "kwargs": kwargs}))
+
+            def after(span: Span, result: Any) -> None:
+                if self.capture_content:
+                    span.set(output=content(result))
+
+            if inspect.iscoroutinefunction(fn):
+
+                @functools.wraps(fn)
+                async def wrapper(*args: Any, **kwargs: Any) -> Any:
+                    with self.span(label, kind) as span:
+                        before(span, args, kwargs)
+                        result = await fn(*args, **kwargs)
+                        after(span, result)
+                        return result
+
+            else:
+
+                @functools.wraps(fn)
+                def wrapper(*args: Any, **kwargs: Any) -> Any:
+                    with self.span(label, kind) as span:
+                        before(span, args, kwargs)
+                        result = fn(*args, **kwargs)
+                        after(span, result)
+                        return result
+
+            return wrapper
+
+        return decorate
+
+    def _record(self, span: Span, start_ns: int, duration_ns: int) -> None:
+        row = (
+            span.span_id,
+            span.trace_id,
+            span.parent_id,
+            span.name,
+            span.kind,
+            start_ns,
+            duration_ns,
+            span.error,
+            json.dumps(span.attributes, default=str),
+        )
+        with self._lock:
+            if self._closed:  # too late to store it, but not a reason to break the app
+                return
+            self._buffer.append(row)
+            # A finished root means the trace is complete, so make it visible right away.
+            due = span.parent_id is None or len(self._buffer) >= FLUSH_AT
+        if due:
+            self.flush()
+
+    def flush(self) -> None:
+        with self._lock:
+            rows, self._buffer = self._buffer, []
+        if rows:
+            self.store.write(rows)
+
+    def close(self) -> None:
+        with self._lock:
+            if self._closed:
+                return
+            self._closed = True
+        self.flush()
+        self.store.close()
+        atexit.unregister(self.close)
+
+
+def content(value: Any) -> str:
+    """Text for a captured value, cut to a size SQLite and a browser can live with."""
+    text = value if isinstance(value, str) else json.dumps(value, default=str, ensure_ascii=False)
+    if len(text) > MAX_CONTENT:
+        return f"{text[:MAX_CONTENT]}... [{len(text) - MAX_CONTENT} more characters]"
+    return text
+
+
+def _describe(error: BaseException, with_message: bool) -> str:
+    """The exception type. The message can quote user data, so it counts as content."""
+    kind = type(error).__name__
+    return f"{kind}: {error}"[:500] if with_message else kind
