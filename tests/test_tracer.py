@@ -1,5 +1,6 @@
 import asyncio
 import contextvars
+import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
@@ -154,3 +155,37 @@ def test_closing_early_keeps_finished_spans_and_ignores_late_ones(tmp_path):
     store = Store(tmp_path / "x.sqlite3")
     assert shape(store.trace(root.trace_id)) == [(0, "finished child")]
     store.close()
+
+
+def test_a_locked_file_does_not_break_the_app_or_lose_spans(tracer, tmp_path, caplog):
+    @tracer.trace
+    def answer():
+        return "the answer"
+
+    tracer.store._db.execute("PRAGMA busy_timeout = 10")
+    other = sqlite3.connect(tmp_path / "t.sqlite3", isolation_level=None)
+    other.execute("BEGIN IMMEDIATE")
+    assert answer() == "the answer"
+    assert "could not write 1 spans: database is locked" in caplog.text
+    other.execute("ROLLBACK")
+    other.close()
+    answer()
+    assert [t["name"] for t in tracer.store.traces()] == ["answer", "answer"]
+
+
+def test_a_file_that_stays_locked_is_not_retried_for_every_span(tracer, monkeypatch):
+    attempts = []
+
+    def locked(rows):
+        attempts.append(len(rows))
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(tracer.store, "write", locked)
+    with tracer.span("root"):
+        for _ in range(250):
+            with tracer.span("step"):
+                pass
+        assert attempts == [100, 200]
+    monkeypatch.undo()
+    tracer.flush()
+    assert len(tracer.store.trace("latest")) == 251

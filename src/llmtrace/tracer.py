@@ -6,7 +6,9 @@ import atexit
 import functools
 import inspect
 import json
+import logging
 import secrets
+import sqlite3
 import threading
 import time
 from collections.abc import Callable, Iterator
@@ -18,7 +20,10 @@ from typing import Any
 from llmtrace.store import Store
 
 FLUSH_AT = 100
+MAX_WAITING = 10_000
 MAX_CONTENT = 20_000
+
+log = logging.getLogger("llmtrace")
 
 
 class Span:
@@ -131,15 +136,22 @@ class Tracer:
                 return
             self._buffer.append(row)
             # A finished root means the trace is complete, so make it visible right away.
-            due = span.parent_id is None or len(self._buffer) >= FLUSH_AT
+            due = span.parent_id is None or len(self._buffer) % FLUSH_AT == 0
         if due:
             self.flush()
 
     def flush(self) -> None:
+        """Write the finished spans. If the file is locked or full they wait for the next flush."""
         with self._lock:
             rows, self._buffer = self._buffer, []
-        if rows:
+        if not rows:
+            return
+        try:
             self.store.write(rows)
+        except sqlite3.Error as error:
+            with self._lock:
+                self._buffer = (rows + self._buffer)[-MAX_WAITING:]
+            log.warning("could not write %d spans: %s", len(rows), error)
 
     def close(self) -> None:
         with self._lock:
