@@ -1,3 +1,5 @@
+import time
+
 import pytest
 
 from llmtrace.store import TraceNotFound, percentile
@@ -39,3 +41,16 @@ def test_totals_and_stats(tracer):
     assert (trace["input_tokens"], trace["output_tokens"]) == (15, 3)
     model = next(s for s in tracer.store.stats() if s["name"] == "m")
     assert (model["calls"], model["failed"], model["input_tokens"]) == (2, 1, 15)
+
+
+def test_order_when_the_clock_has_not_moved(tracer, monkeypatch):
+    # Python 3.12 on Windows reads a clock that ticks 64 times a second.
+    monkeypatch.setattr(time, "time_ns", lambda: 1_700_000_000_000_000_000)
+    for run in ("first run", "second run"):
+        with tracer.span(run):
+            for name in ("plan", "search", "answer"):
+                with tracer.span(name):
+                    pass
+    assert [t["name"] for t in tracer.store.traces()] == ["second run", "first run"]
+    names = [s["name"] for s in tracer.store.trace("latest")]
+    assert names == ["second run", "plan", "search", "answer"]

@@ -68,7 +68,7 @@ class Store:
                    SUM(COALESCE(json_extract(s.attributes, '$.output_tokens'), 0)) AS output_tokens
             FROM spans r JOIN spans s ON s.trace_id = r.trace_id
             WHERE r.parent_id IS NULL
-            GROUP BY r.span_id ORDER BY r.start_ns DESC LIMIT ?
+            GROUP BY r.span_id ORDER BY r.start_ns DESC, r.rowid DESC LIMIT ?
             """,
             limit,
         )
@@ -89,7 +89,7 @@ class Store:
         if len(found) != 1 or not trace_id:
             raise TraceNotFound(f"{trace_id!r} matches {'several traces' if found else 'no trace'}")
         spans = self._query(
-            f"SELECT {COLUMNS} FROM spans WHERE trace_id = ? ORDER BY start_ns, rowid DESC",
+            f"SELECT {COLUMNS} FROM spans WHERE trace_id = ? ORDER BY start_ns, rowid",
             found[0]["trace_id"],
         )
         return _tree_order(spans)
