@@ -54,3 +54,22 @@ def test_order_when_the_clock_has_not_moved(tracer, monkeypatch):
     assert [t["name"] for t in tracer.store.traces()] == ["second run", "first run"]
     names = [s["name"] for s in tracer.store.trace("latest")]
     assert names == ["second run", "plan", "search", "answer"]
+
+
+def test_a_run_that_never_finished_is_listed(tracer):
+    with tracer.span("finished run"):
+        pass
+    killed = tracer.span("killed run")
+    killed.__enter__()
+    for name in ("plan", "search"):
+        with tracer.span(name):
+            pass
+    tracer.flush()  # what a long run writes every 100 spans
+    unfinished, finished = tracer.store.traces()
+    assert (finished["name"], finished["finished"], finished["spans"]) == ("finished run", 1, 1)
+    assert (unfinished["name"], unfinished["finished"], unfinished["spans"]) == ("plan", 0, 2)
+    assert [s["name"] for s in tracer.store.trace("latest")] == ["plan", "search"]
+    assert unfinished["duration_ns"] >= sum(s["duration_ns"] for s in tracer.store.trace("latest"))
+    killed.__exit__(None, None, None)
+    assert tracer.store.traces()[0]["name"] == "killed run"
+    assert tracer.store.traces()[0]["finished"] == 1

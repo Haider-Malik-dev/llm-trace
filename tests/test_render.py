@@ -56,6 +56,7 @@ def test_cli(tmp_path):
     with tracer.span("answer question"):
         pass
     tracer.close()
+    assert "not finished" not in runner.invoke(app, ["list", "--db", str(db)]).output
     for command in ("list", "show", "stats"):
         result = runner.invoke(app, [command, "--db", str(db)])
         assert result.exit_code == 0, result.output
@@ -65,3 +66,16 @@ def test_cli(tmp_path):
     assert out.read_text(encoding="utf-8").startswith("<!DOCTYPE html>")
     assert runner.invoke(app, ["show", "nope", "--db", str(db)]).exit_code == 1
     assert runner.invoke(app, ["list", "--db", str(tmp_path / "no.sqlite3")]).exit_code == 2
+
+
+def test_cli_marks_a_run_that_never_finished(tmp_path):
+    db = tmp_path / "t.sqlite3"
+    tracer = Tracer(db)
+    with tracer.span("nightly run"):
+        with tracer.span("step"):
+            pass
+        tracer.close()
+    result = runner.invoke(app, ["list", "--db", str(db)])
+    assert "step  (1 spans" in result.output
+    assert result.output.rstrip().endswith("not finished)")
+    assert runner.invoke(app, ["show", "--db", str(db)]).exit_code == 0

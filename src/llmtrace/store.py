@@ -57,18 +57,30 @@ class Store:
         return rows
 
     def traces(self, limit: int = 20) -> list[dict]:
-        """The latest traces, newest first, with totals over all their spans."""
+        """The latest traces, newest first, with totals over all their spans.
+
+        A run that is still going, or was killed, has no root span yet. Its first recorded span
+        stands in for it, and ``finished`` is 0.
+        """
         return self._query(
             """
-            SELECT r.trace_id, r.name, r.start_ns, r.duration_ns, r.error,
+            WITH ranked AS (
+                SELECT rowid AS id, *, ROW_NUMBER() OVER (
+                    PARTITION BY trace_id ORDER BY parent_id IS NOT NULL, start_ns, rowid
+                ) AS place
+                FROM spans
+            )
+            SELECT r.trace_id, r.name, r.start_ns, r.error, r.parent_id IS NULL AS finished,
+                   CASE WHEN r.parent_id IS NULL THEN r.duration_ns
+                        ELSE MAX(s.start_ns + s.duration_ns) - r.start_ns END AS duration_ns,
                    COUNT(*) AS spans,
                    SUM(s.error IS NOT NULL) AS failed_spans,
                    SUM(s.kind = 'llm') AS llm_calls,
                    SUM(COALESCE(json_extract(s.attributes, '$.input_tokens'), 0)) AS input_tokens,
                    SUM(COALESCE(json_extract(s.attributes, '$.output_tokens'), 0)) AS output_tokens
-            FROM spans r JOIN spans s ON s.trace_id = r.trace_id
-            WHERE r.parent_id IS NULL
-            GROUP BY r.span_id ORDER BY r.start_ns DESC, r.rowid DESC LIMIT ?
+            FROM ranked r JOIN spans s ON s.trace_id = r.trace_id
+            WHERE r.place = 1
+            GROUP BY r.id ORDER BY r.start_ns DESC, r.id DESC LIMIT ?
             """,
             limit,
         )

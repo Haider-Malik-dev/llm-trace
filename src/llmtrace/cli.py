@@ -37,10 +37,11 @@ def list_traces(db: Db = DEFAULT_DB, limit: int = 20) -> None:
     """The latest traces."""
     for t in _open(db).traces(limit):
         failed = f", {t['failed_spans']} failed" if t["failed_spans"] else ""
+        unfinished = "" if t["finished"] else ", not finished"
         typer.echo(
             f"{t['trace_id'][:8]}  {when(t['start_ns'])}  {duration(t['duration_ns']):>8}  "
             f"{t['name']}  ({t['spans']} spans, {t['llm_calls']} model calls, "
-            f"{t['input_tokens']:,} in, {t['output_tokens']:,} out{failed})"
+            f"{t['input_tokens']:,} in, {t['output_tokens']:,} out{failed}{unfinished})"
         )
 
 
