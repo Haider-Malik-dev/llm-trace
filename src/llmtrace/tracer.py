@@ -124,7 +124,7 @@ class Tracer:
             start_ns,
             duration_ns,
             span.error,
-            json.dumps(span.attributes, default=str),
+            _attributes_json(span.attributes),
         )
         with self._lock:
             if self._closed:  # too late to store it, but not a reason to break the app
@@ -153,10 +153,38 @@ class Tracer:
 
 def content(value: Any) -> str:
     """Text for a captured value, cut to a size SQLite and a browser can live with."""
-    text = value if isinstance(value, str) else json.dumps(value, default=str, ensure_ascii=False)
+    if isinstance(value, str):
+        text = value
+    else:
+        try:
+            text = json.dumps(value, default=str, ensure_ascii=False)
+        except Exception:
+            text = _repr(value)
     if len(text) > MAX_CONTENT:
         return f"{text[:MAX_CONTENT]}... [{len(text) - MAX_CONTENT} more characters]"
     return text
+
+
+def _attributes_json(attributes: dict) -> str:
+    """The attributes as JSON. One that JSON has no form for does not cost us the others."""
+    try:
+        return json.dumps(attributes, default=str)
+    except Exception:  # tuple keys, a dict that contains itself, a __str__ that raises
+        return json.dumps({name: _storable(value) for name, value in attributes.items()})
+
+
+def _storable(value: Any) -> Any:
+    try:
+        return json.loads(json.dumps(value, default=str))
+    except Exception:
+        return _repr(value)
+
+
+def _repr(value: Any) -> str:
+    try:
+        return repr(value)
+    except Exception:
+        return f"<{type(value).__name__}>"
 
 
 def _describe(error: BaseException, with_message: bool) -> str:

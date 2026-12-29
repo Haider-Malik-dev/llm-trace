@@ -108,6 +108,34 @@ def test_unusual_attribute_values_do_not_break_the_app(tracer):
     assert "object" in tracer.store.trace("latest")[0]["attributes"]["thing"]
 
 
+def test_attributes_json_cannot_encode_do_not_break_the_app(tracer):
+    class Detached:
+        def __repr__(self):
+            raise RuntimeError("not bound to a session")
+
+    loop = {}
+    loop["self"] = loop
+    with tracer.span("root", rows=3, costs={("LHR", "JFK"): 410}, loop=loop, order=Detached()):
+        pass
+    attributes = tracer.store.trace("latest")[0]["attributes"]
+    assert attributes["rows"] == 3
+    assert attributes["costs"] == "{('LHR', 'JFK'): 410}"
+    assert attributes["loop"] == "{'self': {...}}"
+    assert attributes["order"] == "<Detached>"
+
+
+def test_captured_arguments_json_cannot_encode_do_not_stop_the_call(tmp_path):
+    tracer = Tracer(tmp_path / "c.sqlite3", capture_content=True)
+
+    @tracer.trace
+    def cheapest(costs):
+        return min(costs, key=costs.get)
+
+    assert cheapest({("LHR", "JFK"): 410, ("LGW", "JFK"): 350}) == ("LGW", "JFK")
+    assert "('LGW', 'JFK'): 350" in tracer.store.trace("latest")[0]["attributes"]["input"]
+    tracer.close()
+
+
 def test_generators_are_refused(tracer):
     with pytest.raises(TypeError, match="generator"):
 
