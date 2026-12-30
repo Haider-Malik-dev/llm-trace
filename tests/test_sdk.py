@@ -343,6 +343,18 @@ def test_instrumenting_twice_records_once(tracer):
     assert len(tracer.store.trace("latest")) == 1
 
 
+@pytest.mark.parametrize("name", ["with_options", "copy"])
+def test_clients_made_from_a_traced_one_are_traced(tracer, name):
+    client = make(tracer)
+    with tracer.span("root"):
+        patient = getattr(client, name)(timeout=60)
+        patient.messages.create(**ASK)
+        patient.with_options(max_retries=1).beta.messages.create(**ASK)
+        client.messages.create(**ASK)
+    assert patient.timeout == 60
+    assert [s["kind"] for s in tracer.store.trace("latest")] == ["step", "llm", "llm", "llm"]
+
+
 def test_other_clients_are_untouched(tracer):
     make(tracer)
     other = anthropic.Anthropic(

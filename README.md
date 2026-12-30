@@ -92,7 +92,8 @@ this does not show.
 
 - **Nesting follows `contextvars`.** Parallel `asyncio` tasks each keep their own parent. Threads do
   not inherit context, so hand it over with `contextvars.copy_context().run(work)`.
-- **One client is patched, not the library.** Other clients in the same process are untouched.
+- **One client is patched, not the library.** Other clients in the same process are untouched, except
+  those made from it with `client.with_options()` or `client.copy()`, which are traced too.
 - **Spans are written when a run finishes**, or every 100 spans. If the process is killed, up to 99
   finished spans of the current run are lost. Children whose parent never finished are still shown,
   and `llmtrace list` marks the run as not finished.

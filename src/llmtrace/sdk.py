@@ -27,14 +27,28 @@ def instrument[C](client: C, tracer: Tracer) -> C:
     """Patch this client, sync or async, and return it. Other clients are not affected.
 
     Covers ``create``, ``parse`` and ``stream`` of ``client.messages`` and
-    ``client.beta.messages``.
+    ``client.beta.messages``, also on the clients that ``client.with_options()`` and
+    ``client.copy()`` make from this one.
     """
     for resource in (client.messages, client.beta.messages):
         for name, wrap in (("create", _traced), ("parse", _traced), ("stream", _traced_helper)):
             method = getattr(resource, name, None)
             if method and not getattr(method, "__llmtrace__", False):
                 setattr(resource, name, wrap(method, tracer))
+    for name in ("with_options", "copy"):
+        method = getattr(client, name, None)
+        if method and not getattr(method, "__llmtrace__", False):
+            setattr(client, name, _traced_copy(method, tracer))
     return client
+
+
+def _traced_copy(copy: Callable, tracer: Tracer) -> Callable:
+    @functools.wraps(copy)
+    def traced(*args: Any, **kwargs: Any) -> Any:
+        return instrument(copy(*args, **kwargs), tracer)
+
+    traced.__llmtrace__ = True
+    return traced
 
 
 def _traced(create: Callable, tracer: Tracer) -> Callable:
