@@ -75,9 +75,10 @@ attach to a ticket without thinking. The exception message counts as content for
 
 ## Overhead
 
-Median 52 µs per span, between 49 and 70 µs over seven rounds of 5,000 spans, SQLite writes included.
-Measured with `scripts/bench.py` on a laptop with a Core i5-4300M, with ten spans per trace. A model
-call takes hundreds of milliseconds, so this does not show.
+Between 56 and 126 µs per span, SQLite writes included, depending on what else the computer was doing.
+Those are the medians of five runs of `scripts/bench.py` on a laptop with a Core i5-4300M, each with
+seven rounds of 5,000 spans and ten spans per trace. A model call takes hundreds of milliseconds, so
+this does not show.
 
 ## How it works
 
