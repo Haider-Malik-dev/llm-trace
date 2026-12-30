@@ -127,9 +127,12 @@ class Store:
         )
         return _tree_order(spans)
 
-    def stats(self) -> list[dict]:
-        """Calls, failures, tokens and latency for every span name."""
-        rows = self._query("SELECT name, kind, duration_ns, error, attributes FROM spans")
+    def stats(self, since_ns: int = 0) -> list[dict]:
+        """Calls, failures, tokens and latency for every span name, for spans started since then."""
+        rows = self._query(
+            "SELECT name, kind, duration_ns, error, attributes FROM spans WHERE start_ns >= ?",
+            since_ns,
+        )
         groups: dict[tuple[str, str], list[dict]] = {}
         for row in rows:
             groups.setdefault((row["kind"], row["name"]), []).append(row)

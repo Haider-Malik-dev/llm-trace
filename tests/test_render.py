@@ -178,6 +178,26 @@ def test_cli_marks_a_run_that_never_finished(tmp_path):
     assert runner.invoke(app, ["show", "--db", str(db)]).exit_code == 0
 
 
+def test_cli_stats_of_the_last_hours(tmp_path, monkeypatch):
+    db = tmp_path / "t.sqlite3"
+    now = time.time_ns()
+    with contextlib.closing(Tracer(db)) as tracer:
+        for hours, tokens in ((30, 5_000), (2, 1_200)):
+            monkeypatch.setattr("time.time_ns", lambda hours=hours: now - hours * 3600 * 10**9)
+            with tracer.span("claude", "llm", input_tokens=tokens, output_tokens=40):
+                pass
+    monkeypatch.undo()
+
+    def rows(*args):
+        return runner.invoke(app, ["stats", "--db", str(db), *args]).output.splitlines()[1:]
+
+    ((kind, name, calls, *_, tokens_in, tokens_out),) = map(str.split, rows())
+    assert (kind, name, calls, tokens_in, tokens_out) == ("llm", "claude", "2", "6,200", "80")
+    ((_, _, calls, *_, tokens_in, _),) = map(str.split, rows("--hours", "24"))
+    assert (calls, tokens_in) == ("1", "1,200")
+    assert rows("--hours", "1") == []
+
+
 def test_cli_prunes_old_traces_for_good(tmp_path, monkeypatch):
     db = tmp_path / "t.sqlite3"
     tracer = Tracer(db)

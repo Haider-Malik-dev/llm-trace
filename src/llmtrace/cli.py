@@ -76,13 +76,26 @@ def html(
 
 
 @app.command()
-def stats(db: Db = DEFAULT_DB) -> None:
-    """Calls, failures and latency for every span name."""
-    typer.echo(f"{'kind':<6}{'name':<28}{'calls':>7}{'failed':>8}{'p50':>10}{'p95':>10}")
-    for s in _open(db).stats():
+def stats(
+    db: Db = DEFAULT_DB,
+    hours: Annotated[
+        float | None, typer.Option(min=0, help="Only spans started in the last hours")
+    ] = None,
+) -> None:
+    """Calls, failures, latency and tokens for every span name."""
+
+    def number(tokens: int) -> str:
+        return f"{tokens:,}" if tokens else ""  # tools and steps have none
+
+    since = 0 if hours is None else time.time_ns() - int(hours * 3600 * 1e9)
+    typer.echo(
+        f"{'kind':<6}{'name':<28}{'calls':>7}{'failed':>8}{'p50':>10}{'p95':>10}{'in':>12}{'out':>11}"
+    )
+    for s in _open(db).stats(since):
         typer.echo(
             f"{one_line(s['kind']):<6}{one_line(s['name']):<28}{s['calls']:>7}{s['failed']:>8}"
             f"{duration(s['p50_ns']):>10}{duration(s['p95_ns']):>10}"
+            f"{number(s['input_tokens']):>12}{number(s['output_tokens']):>11}".rstrip()
         )
 
 

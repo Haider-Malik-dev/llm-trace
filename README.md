@@ -51,9 +51,19 @@ answer question    step     1.90 s
   claude-opus-5-5  llm      614 ms  1,310 in, 118 out
 ```
 
-`llmtrace list` shows the latest runs, `llmtrace stats` shows calls, failures, median and 95th
-percentile per name, and `llmtrace html` writes the timeline as one file with no scripts and no outside
-requests.
+`llmtrace list` shows the latest runs, and `llmtrace html` writes the timeline as one file with no
+scripts and no outside requests. `llmtrace stats` adds up all runs, or with `--hours 24` only the last
+day: calls, failures, median and 95th percentile, and tokens in and out.
+
+```console
+$ llmtrace stats
+kind  name                          calls  failed       p50       p95          in        out
+llm   claude-opus-5-5                   3       0    643 ms    761 ms       3,056        253
+step  answer question                   1       0    2.09 s    2.09 s
+step  claims query                      1       0    151 ms    151 ms
+tool  find_policy                       2       1     81 ms     86 ms
+tool  list_claims                       1       0    151 ms    151 ms
+```
 
 The file grows with every run. `llmtrace prune --older-than 30` deletes the traces that had no new span
 for 30 days and shrinks the file. The app can keep running. Deleted text is overwritten, not only
