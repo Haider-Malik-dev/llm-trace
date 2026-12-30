@@ -55,6 +55,10 @@ answer question    step     1.90 s
 percentile per name, and `llmtrace html` writes the timeline as one file with no scripts and no outside
 requests.
 
+The file grows with every run. `llmtrace prune --older-than 30` deletes the traces that had no new span
+for 30 days and shrinks the file. The app can keep running. Deleted text is overwritten, not only
+marked as free, because with `capture_content=True` it can be someone's data.
+
 The output above and the picture come from `python examples/agent_demo.py`, which runs without an API
 key. The replies in it are scripted: the real SDK talks to a mock transport, and the waiting times and
 token counts are invented.

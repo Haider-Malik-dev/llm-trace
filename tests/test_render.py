@@ -4,6 +4,7 @@ import re
 import sqlite3
 import subprocess
 import sys
+import time
 
 from typer.testing import CliRunner
 
@@ -175,3 +176,45 @@ def test_cli_marks_a_run_that_never_finished(tmp_path):
     assert "step  (1 spans" in result.output
     assert result.output.rstrip().endswith("not finished)")
     assert runner.invoke(app, ["show", "--db", str(db)]).exit_code == 0
+
+
+def test_cli_prunes_old_traces_for_good(tmp_path, monkeypatch):
+    db = tmp_path / "t.sqlite3"
+    tracer = Tracer(db)
+    now = time.time_ns()
+    day = 86_400 * 10**9
+    for name, days in (("old secret", 40), ("long run", 31), ("new", 1)):
+        monkeypatch.setattr("time.time_ns", lambda days=days: now - days * day)
+        with tracer.span(name, note=f"{name} content " * 400):
+            if name == "long run":  # still going 20 days ago
+                monkeypatch.setattr("time.time_ns", lambda: now - 20 * day)
+                with tracer.span("step"):
+                    pass
+    monkeypatch.undo()
+    assert b"old secret content" in _bytes(tmp_path)
+
+    result = runner.invoke(app, ["prune", "--older-than", "30", "--db", str(db)])
+    assert (result.exit_code, result.output) == (0, "deleted 1 trace (1 spans)\n")
+    assert [t["name"] for t in tracer.store.traces()] == ["new", "long run"]
+    assert b"old secret content" not in _bytes(tmp_path)
+
+    with tracer.span("after"):  # the app that has the file open goes on
+        pass
+    result = runner.invoke(app, ["prune", "--older-than", "0", "--db", str(db)])
+    assert result.output == "deleted 3 traces (4 spans)\n"
+    tracer.close()
+
+
+def test_prune_on_a_file_that_is_in_use(tmp_path, monkeypatch):
+    monkeypatch.setattr("llmtrace.store.CLOSE_WAIT_MS", 20)
+    db = tmp_path / "t.sqlite3"
+    with contextlib.closing(Tracer(db)) as tracer, tracer.span("first run"):
+        pass
+    with contextlib.closing(sqlite3.connect(db, isolation_level=None)) as writing:
+        writing.execute("BEGIN IMMEDIATE")
+        result = runner.invoke(app, ["prune", "--older-than", "0", "--db", str(db)])
+    assert (result.exit_code, "locked" in result.stderr) == (2, True)
+
+
+def _bytes(folder):
+    return b"".join(path.read_bytes() for path in folder.iterdir())

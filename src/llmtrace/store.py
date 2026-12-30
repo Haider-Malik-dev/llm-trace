@@ -6,7 +6,7 @@ import json
 import sqlite3
 import threading
 from collections.abc import Iterable
-from contextlib import closing
+from contextlib import closing, suppress
 from pathlib import Path
 from typing import Any
 
@@ -149,6 +149,32 @@ class Store:
                 }
             )
         return result
+
+    def prune(self, before_ns: int) -> tuple[int, int]:
+        """Delete the traces whose last span started before this time. Returns traces and spans.
+
+        Deleted spans can hold prompts, so they are overwritten in the file and in the write-ahead
+        log, not only marked as free space.
+        """
+        old = "SELECT trace_id FROM spans GROUP BY trace_id HAVING MAX(start_ns) < ?"
+        self.wait_for_lock(CLOSE_WAIT_MS)
+        try:
+            with self._lock:
+                self._db.execute("PRAGMA secure_delete = ON")
+                with self._db:
+                    self._db.execute("BEGIN IMMEDIATE")
+                    (traces,) = self._db.execute(
+                        f"SELECT COUNT(*) FROM ({old})", (before_ns,)
+                    ).fetchone()
+                    spans = self._db.execute(
+                        f"DELETE FROM spans WHERE trace_id IN ({old})", (before_ns,)
+                    ).rowcount
+                with suppress(sqlite3.OperationalError):  # another program is reading the file
+                    self._db.execute("VACUUM")
+                self._db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        finally:
+            self.wait_for_lock(WRITE_WAIT_MS)
+        return traces, spans
 
     def close(self) -> None:
         with self._lock:

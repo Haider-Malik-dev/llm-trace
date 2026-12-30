@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import sqlite3
 import sys
+import time
 from pathlib import Path
 from typing import Annotated
 
@@ -82,6 +84,25 @@ def stats(db: Db = DEFAULT_DB) -> None:
             f"{one_line(s['kind']):<6}{one_line(s['name']):<28}{s['calls']:>7}{s['failed']:>8}"
             f"{duration(s['p50_ns']):>10}{duration(s['p95_ns']):>10}"
         )
+
+
+@app.command()
+def prune(
+    older_than: Annotated[
+        float, typer.Option(min=0, help="Days since the last span of a trace, 0 for all")
+    ],
+    db: Db = DEFAULT_DB,
+) -> None:
+    """Delete old traces for good, and shrink the file."""
+    store = _open(db)
+    try:
+        traces, spans = store.prune(time.time_ns() - int(older_than * 86_400 * 1e9))
+    except sqlite3.OperationalError as error:
+        typer.echo(f"cannot prune {db}: {error}", err=True)
+        raise typer.Exit(2) from error
+    finally:
+        store.close()
+    typer.echo(f"deleted {traces} trace{'' if traces == 1 else 's'} ({spans} spans)")
 
 
 if __name__ == "__main__":
