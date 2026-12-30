@@ -1,4 +1,4 @@
-"""Record the ``messages.create`` and ``messages.parse`` calls of an Anthropic client."""
+"""Record the ``messages`` calls of an Anthropic client."""
 
 from __future__ import annotations
 
@@ -9,6 +9,7 @@ from collections.abc import Callable, Sized
 from contextlib import suppress
 from typing import Any
 
+from llmtrace.streams import watch
 from llmtrace.tracer import Span, Tracer, content
 
 USAGE = {
@@ -25,13 +26,14 @@ log = logging.getLogger("llmtrace")
 def instrument[C](client: C, tracer: Tracer) -> C:
     """Patch this client, sync or async, and return it. Other clients are not affected.
 
-    Covers ``create`` and ``parse`` of ``client.messages`` and ``client.beta.messages``.
+    Covers ``create``, ``parse`` and ``stream`` of ``client.messages`` and
+    ``client.beta.messages``.
     """
     for resource in (client.messages, client.beta.messages):
-        for name in ("create", "parse"):
+        for name, wrap in (("create", _traced), ("parse", _traced), ("stream", _traced_helper)):
             method = getattr(resource, name, None)
             if method and not getattr(method, "__llmtrace__", False):
-                setattr(resource, name, _traced(method, tracer))
+                setattr(resource, name, wrap(method, tracer))
     return client
 
 
@@ -49,7 +51,8 @@ def _traced(create: Callable, tracer: Tracer) -> Callable:
                     with suppress(Exception):
                         message = await answer.parse()
                 _response(span, message, tracer.capture_content)
-                return answer
+            _follow(answer, span, tracer)
+            return answer
 
     else:
 
@@ -62,10 +65,49 @@ def _traced(create: Callable, tracer: Tracer) -> Callable:
                     with suppress(Exception):
                         message = answer.parse()
                 _response(span, message, tracer.capture_content)
-                return answer
+            _follow(answer, span, tracer)
+            return answer
 
     traced.__llmtrace__ = True
     return traced
+
+
+def _traced_helper(stream: Callable, tracer: Tracer) -> Callable:
+    @functools.wraps(stream)
+    def traced(*args: Any, **kwargs: Any) -> Any:
+        return _StreamManager(stream(*args, **kwargs), tracer, kwargs)
+
+    traced.__llmtrace__ = True
+    return traced
+
+
+class _StreamManager:
+    """What ``messages.stream()`` returns. The request is sent on entering the ``with`` block."""
+
+    def __init__(self, manager: Any, tracer: Tracer, kwargs: dict) -> None:
+        self._manager = manager
+        self._tracer = tracer
+        self._kwargs = kwargs
+
+    def __enter__(self) -> Any:
+        with self._tracer.span(_label(self._kwargs), "llm", streamed=True) as span:
+            _request(span, self._kwargs, self._tracer.capture_content)
+            stream = self._manager.__enter__()
+        _follow(getattr(stream, "_raw_stream", None), span, self._tracer)
+        return stream
+
+    def __exit__(self, *error: Any) -> Any:
+        return self._manager.__exit__(*error)
+
+    async def __aenter__(self) -> Any:
+        with self._tracer.span(_label(self._kwargs), "llm", streamed=True) as span:
+            _request(span, self._kwargs, self._tracer.capture_content)
+            stream = await self._manager.__aenter__()
+        _follow(getattr(stream, "_raw_stream", None), span, self._tracer)
+        return stream
+
+    async def __aexit__(self, *error: Any) -> Any:
+        return await self._manager.__aexit__(*error)
 
 
 def _is_raw(answer: Any) -> bool:
@@ -95,6 +137,21 @@ def _never_raises(record: Callable) -> Callable:
 
 
 @_never_raises
+def _follow(answer: Any, span: Span, tracer: Tracer) -> None:
+    """If the answer is a stream, record its span again once the last event has arrived."""
+
+    def done(message: Any, error: BaseException | None) -> None:
+        if message is not None:
+            if message.stop_reason is None:  # cut short, so the count so far means nothing
+                message.usage.output_tokens = None
+            message._request_id = answer.response.headers.get("request-id")
+            _response(span, message, tracer.capture_content)
+        tracer.extend(span, error)
+
+    watch(answer, done)
+
+
+@_never_raises
 def _request(span: Span, kwargs: dict, capture: bool) -> None:
     messages = kwargs.get("messages")
     if isinstance(messages, Sized):  # a generator is left alone, the SDK has yet to read it
@@ -107,7 +164,7 @@ def _request(span: Span, kwargs: dict, capture: bool) -> None:
 @_never_raises
 def _response(span: Span, message: Any, capture: bool) -> None:
     usage = getattr(message, "usage", None)
-    if usage is None:  # stream=True returns before any tokens exist
+    if usage is None:  # a stream has no tokens yet
         span.set(streamed=True)
         return
     span.set(model=message.model, stop_reason=message.stop_reason)

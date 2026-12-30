@@ -84,7 +84,8 @@ call takes hundreds of milliseconds, so this does not show.
 | Module | Responsibility |
 | --- | --- |
 | `tracer.py` | Spans, the decorator, buffering, what counts as content |
-| `sdk.py` | Wraps `messages.create` and `messages.parse` of one client, beta endpoint included |
+| `sdk.py` | Wraps `messages.create`, `parse` and `stream` of one client, beta endpoint included |
+| `streams.py` | Follows a streamed reply to its last event |
 | `store.py` | The SQLite table, tree order, totals and percentiles |
 | `render.py` | The text tree and the HTML page |
 
@@ -103,8 +104,11 @@ call takes hundreds of milliseconds, so this does not show.
 
 ## Limits
 
-- With `stream=True` the call is recorded, but without tokens, and its duration ends when the stream
-  opens. `messages.stream()` and `with_streaming_response` are not covered.
+- A streamed call is recorded when it opens and again when it ends, with its tokens and the time up
+  to the last event. If the app leaves a stream without closing it, only the first record is there:
+  no tokens, and a duration that ends when the stream opened. Raw responses that are streamed
+  (`with_streaming_response`, or `with_raw_response` with `stream=True`) are always recorded like
+  that.
 - Tokens, but no cost. Prices change, and
   [llm-gateway](https://github.com/Haider-Malik-dev/llm-gateway) already keeps a cost log.
 - One machine. There is no export to OpenTelemetry.

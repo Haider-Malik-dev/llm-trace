@@ -1,5 +1,6 @@
 import asyncio
 import json
+import time
 
 import anthropic
 import httpx2
@@ -136,10 +137,165 @@ def test_beta_calls_are_recorded_too(tracer):
     assert span["attributes"]["output_tokens"] == 30
 
 
-def test_streams_are_marked_because_usage_is_unknown(tracer):
-    make(tracer).messages.create(**ASK, stream=True).close()
+START = {**REPLY, "content": [], "stop_reason": None}
+START["usage"] = {"input_tokens": 120, "output_tokens": 1, "cache_read_input_tokens": 900}
+EVENTS = [
+    {"type": "message_start", "message": START},
+    {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}},
+    {
+        "type": "content_block_delta",
+        "index": 0,
+        "delta": {"type": "text_delta", "text": "Looking up"},
+    },
+    {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": " Priya."}},
+    {"type": "content_block_stop", "index": 0},
+    {
+        "type": "content_block_start",
+        "index": 1,
+        "content_block": {"type": "tool_use", "id": "toolu_1", "name": "find_policy", "input": {}},
+    },
+    {
+        "type": "content_block_delta",
+        "index": 1,
+        "delta": {"type": "input_json_delta", "partial_json": '{"n"'},
+    },
+    {
+        "type": "content_block_delta",
+        "index": 1,
+        "delta": {"type": "input_json_delta", "partial_json": ": 1}"},
+    },
+    {"type": "content_block_stop", "index": 1},
+    {
+        "type": "message_delta",
+        "delta": {"stop_reason": "tool_use", "stop_sequence": None},
+        "usage": {"output_tokens": 30},
+    },
+    {"type": "message_stop"},
+]
+STREAMED = {
+    "messages": 1,
+    "max_tokens": 100,
+    "streamed": True,
+    "model": "claude-opus-5-5",
+    "stop_reason": "tool_use",
+    "request_id": "req_9",
+    "input_tokens": 120,
+    "output_tokens": 30,
+    "cache_read_tokens": 900,
+    "tools_called": ["find_policy"],
+}
+
+
+def event_stream(events=EVENTS, wait=0.0):
+    def body():
+        for event in events:
+            time.sleep(wait)
+            yield f"event: {event['type']}\ndata: {json.dumps(event)}\n\n".encode()
+
+    headers = {"content-type": "text/event-stream", "request-id": "req_9"}
+    return httpx2.MockTransport(lambda _: httpx2.Response(200, headers=headers, content=body()))
+
+
+def make_streaming(tracer, **kwargs):
+    http = httpx2.Client(transport=event_stream(**kwargs))
+    client = anthropic.Anthropic(
+        api_key="k", base_url="https://api.example", http_client=http, max_retries=0
+    )
+    return instrument(client, tracer)
+
+
+def test_a_stream_is_recorded_with_its_tokens(tracer):
+    stream = make_streaming(tracer, wait=0.01).messages.create(**ASK, stream=True)
+    assert isinstance(stream, anthropic.Stream)
+    assert [event.type for event in stream] == [e["type"] for e in EVENTS]
     (span,) = tracer.store.trace("latest")
-    assert span["attributes"] == {"messages": 1, "max_tokens": 100, "streamed": True}
+    assert (span["name"], span["error"]) == ("claude-opus-5-5", None)
+    assert span["attributes"] == STREAMED
+    assert span["duration_ns"] > 80_000_000  # until the last event, not until the first
+
+
+def test_the_stream_helper_is_recorded(tracer):
+    client = make_streaming(tracer)
+    for messages in (client.messages, client.beta.messages):
+        with messages.stream(**ASK) as stream:
+            assert "".join(stream.text_stream) == "Looking up Priya."
+            assert stream.get_final_message().usage.output_tokens == 30
+        (span,) = tracer.store.trace("latest")
+        assert span["attributes"] == STREAMED
+    assert len(tracer.store.traces()) == 2
+
+
+def test_streamed_content_when_asked_for(tmp_path):
+    tracer = Tracer(tmp_path / "c.sqlite3", capture_content=True)
+    with make_streaming(tracer).messages.stream(**ASK) as stream:
+        stream.until_done()
+    text, tool = json.loads(tracer.store.trace("latest")[0]["attributes"]["output"])
+    assert text["text"] == "Looking up Priya."
+    assert (tool["name"], tool["input"]) == ("find_policy", {"n": 1})
+    tracer.close()
+
+
+def test_a_stream_the_app_stops_reading(tracer):
+    with make_streaming(tracer).messages.create(**ASK, stream=True) as stream:
+        next(stream)
+    (span,) = tracer.store.trace("latest")
+    # How many tokens were written is only known at the end.
+    assert span["attributes"]["input_tokens"] == 120
+    assert "output_tokens" not in span["attributes"]
+    make_streaming(tracer).messages.create(**ASK, stream=True)  # neither read nor closed
+    assert len(tracer.store.traces()) == 2
+
+
+def test_a_stream_that_breaks(tracer):
+    overloaded = {"type": "error", "error": {"type": "overloaded_error", "message": "busy"}}
+    client = make_streaming(tracer, events=[*EVENTS[:3], overloaded])
+    with (
+        pytest.raises(anthropic.APIStatusError),
+        client.messages.stream(**ASK) as stream,
+    ):
+        stream.until_done()
+    (span,) = tracer.store.trace("latest")
+    assert span["error"]
+    assert span["attributes"]["input_tokens"] == 120
+
+
+def test_a_stream_belongs_to_the_span_it_was_opened_in(tracer):
+    client = make_streaming(tracer)
+    with (
+        tracer.span("root"),
+        client.messages.stream(**ASK) as stream,
+        tracer.span("while streaming"),
+    ):
+        stream.until_done()
+    shape = [(s["depth"], s["name"]) for s in tracer.store.trace("latest")]
+    assert shape == [(0, "root"), (1, "claude-opus-5-5"), (1, "while streaming")]
+
+
+def test_async_streams(tracer):
+    class Body(httpx2.AsyncByteStream):
+        async def __aiter__(self):
+            for event in EVENTS:
+                yield f"event: {event['type']}\ndata: {json.dumps(event)}\n\n".encode()
+
+    headers = {"content-type": "text/event-stream", "request-id": "req_9"}
+    transport = httpx2.MockTransport(lambda _: httpx2.Response(200, headers=headers, stream=Body()))
+
+    async def main():
+        client = anthropic.AsyncAnthropic(
+            api_key="k",
+            base_url="https://api.example",
+            http_client=httpx2.AsyncClient(transport=transport),
+        )
+        instrument(client, tracer)
+        with tracer.span("root"):
+            async for _ in await client.messages.create(**ASK, stream=True):
+                pass
+            async with client.messages.stream(**ASK) as stream:
+                assert await stream.get_final_text() == "Looking up Priya."
+
+    asyncio.run(main())
+    _, *calls = tracer.store.trace("latest")
+    assert [call["attributes"] for call in calls] == [STREAMED, STREAMED]
 
 
 def test_content_when_asked_for(tmp_path):

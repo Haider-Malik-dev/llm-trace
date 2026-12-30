@@ -29,7 +29,17 @@ log = logging.getLogger("llmtrace")
 class Span:
     """The span a ``with`` block is recording. Use ``set`` to add attributes."""
 
-    __slots__ = ("attributes", "error", "kind", "name", "parent_id", "span_id", "trace_id")
+    __slots__ = (
+        "attributes",
+        "error",
+        "kind",
+        "name",
+        "parent_id",
+        "span_id",
+        "start_ns",
+        "started",
+        "trace_id",
+    )
 
     def __init__(self, name: str, kind: str, parent: Span | None, attributes: dict) -> None:
         self.span_id = secrets.token_hex(8)
@@ -39,6 +49,8 @@ class Span:
         self.kind = kind
         self.attributes = attributes
         self.error: str | None = None
+        self.start_ns = time.time_ns()
+        self.started = time.perf_counter_ns()
 
     def set(self, **attributes: Any) -> None:
         self.attributes.update(attributes)
@@ -65,20 +77,24 @@ class Tracer:
         """Record the ``with`` block. An exception is noted on the span and raised again."""
         span = Span(name, kind, self._current.get(), attributes)
         token = self._current.set(span)
-        start_ns = time.time_ns()
-        started = time.perf_counter_ns()
         try:
             yield span
         except BaseException as error:
             span.error = _describe(error, self.capture_content)
             raise
         finally:
-            duration = time.perf_counter_ns() - started
+            duration = time.perf_counter_ns() - span.started
             # A web framework may resume a generator in another context than it started in. The
             # parent set there is out of reach then, and nothing in this context needs undoing.
             with suppress(ValueError):
                 self._current.reset(token)
-            self._record(span, start_ns, duration)
+            self._record(span, duration)
+
+    def extend(self, span: Span, error: BaseException | None = None) -> None:
+        """Record a finished span again with what is known by now, for a stream that has ended."""
+        if error is not None:
+            span.error = _describe(error, self.capture_content)
+        self._record(span, time.perf_counter_ns() - span.started, flush=True)
 
     def trace[F: Callable](self, name: str | F | None = None, kind: str = "step") -> F:
         """Decorator form of ``span`` for functions and coroutines."""
@@ -122,14 +138,14 @@ class Tracer:
 
         return decorate
 
-    def _record(self, span: Span, start_ns: int, duration_ns: int) -> None:
+    def _record(self, span: Span, duration_ns: int, flush: bool = False) -> None:
         row = (
             span.span_id,
             span.trace_id,
             span.parent_id,
             _text(span.name),
             _text(span.kind),
-            start_ns,
+            span.start_ns,
             duration_ns,
             None if span.error is None else _text(span.error),
             _attributes_json(span.attributes),
@@ -139,7 +155,7 @@ class Tracer:
                 return
             self._buffer.append(row)
             # A finished root means the trace is complete, so make it visible right away.
-            due = span.parent_id is None or len(self._buffer) % FLUSH_AT == 0
+            due = flush or span.parent_id is None or len(self._buffer) % FLUSH_AT == 0
         if due:
             self.flush()
 

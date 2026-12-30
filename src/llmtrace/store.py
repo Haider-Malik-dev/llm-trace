@@ -32,6 +32,13 @@ CLOSE_WAIT_MS = 2_000
 
 COLUMNS = "span_id, trace_id, parent_id, name, kind, start_ns, duration_ns, error, attributes"
 
+# A streamed call is written when it opens and again when it ends.
+WRITE = f"""
+INSERT INTO spans ({COLUMNS}) VALUES (?,?,?,?,?,?,?,?,?)
+ON CONFLICT (span_id) DO UPDATE SET
+    duration_ns = excluded.duration_ns, error = excluded.error, attributes = excluded.attributes
+"""
+
 
 class TraceNotFound(LookupError):
     """No trace has this id, or the shortened id matches more than one."""
@@ -57,7 +64,7 @@ class Store:
 
     def write(self, rows: Iterable[tuple]) -> None:
         with self._lock, self._db:
-            self._db.executemany(f"INSERT INTO spans ({COLUMNS}) VALUES (?,?,?,?,?,?,?,?,?)", rows)
+            self._db.executemany(WRITE, rows)
 
     def _query(self, sql: str, *params: Any) -> list[dict]:
         with self._lock:
