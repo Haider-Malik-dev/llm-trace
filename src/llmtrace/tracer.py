@@ -65,6 +65,7 @@ class Tracer:
 
     def __init__(self, path: Path | str = "traces.sqlite3", capture_content: bool = False) -> None:
         self.capture_content = capture_content
+        Path(path).parent.mkdir(parents=True, exist_ok=True)
         self.store = Store(path)
         self._current: ContextVar[Span | None] = ContextVar("llmtrace_span", default=None)
         self._buffer: list[tuple] = []

@@ -70,8 +70,14 @@ def html(
     out: Annotated[Path, typer.Option("--out", "-o")] = Path("trace.html"),
 ) -> None:
     """One trace as a single HTML file."""
-    # Captured text may be cut inside an emoji, and half of one has no UTF-8 form.
-    out.write_text(as_html(_spans(db, trace_id)), encoding="utf-8", errors="replace")
+    page = as_html(_spans(db, trace_id))
+    try:
+        out.parent.mkdir(parents=True, exist_ok=True)
+        # Captured text may be cut inside an emoji, and half of one has no UTF-8 form.
+        out.write_text(page, encoding="utf-8", errors="replace")
+    except OSError as error:
+        typer.echo(f"cannot write {out}: {error}", err=True)
+        raise typer.Exit(2) from error
     typer.echo(f"saved {out}")
 
 

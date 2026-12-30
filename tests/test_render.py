@@ -178,6 +178,16 @@ def test_cli_marks_a_run_that_never_finished(tmp_path):
     assert runner.invoke(app, ["show", "--db", str(db)]).exit_code == 0
 
 
+def test_missing_folders_are_created(tmp_path):
+    db, page = tmp_path / "logs" / "app" / "t.sqlite3", tmp_path / "out" / "run.html"
+    with contextlib.closing(Tracer(db)) as tracer, tracer.span("first run"):
+        pass
+    assert runner.invoke(app, ["html", "--db", str(db), "-o", str(page)]).exit_code == 0
+    assert "first run" in page.read_text(encoding="utf-8")
+    result = runner.invoke(app, ["html", "--db", str(db), "-o", str(page.parent)])
+    assert (result.exit_code, "cannot write" in result.stderr) == (2, True)
+
+
 def test_cli_stats_of_the_last_hours(tmp_path, monkeypatch):
     db = tmp_path / "t.sqlite3"
     now = time.time_ns()
