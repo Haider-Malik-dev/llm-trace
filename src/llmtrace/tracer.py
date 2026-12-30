@@ -17,7 +17,7 @@ from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
 
-from llmtrace.store import Store
+from llmtrace.store import CLOSE_WAIT_MS, Store
 
 FLUSH_AT = 100
 MAX_WAITING = 10_000
@@ -161,6 +161,7 @@ class Tracer:
             if self._closed:
                 return
             self._closed = True
+        self.store.wait_for_lock(CLOSE_WAIT_MS)
         self.flush()
         self.store.close()
         atexit.unregister(self.close)

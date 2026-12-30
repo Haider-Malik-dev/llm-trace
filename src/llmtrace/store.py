@@ -25,6 +25,11 @@ CREATE INDEX IF NOT EXISTS spans_by_trace ON spans (trace_id, start_ns);
 CREATE INDEX IF NOT EXISTS roots_by_time ON spans (start_ns) WHERE parent_id IS NULL;
 """
 
+# A write happens inside the traced app and holds it up. Spans that miss their turn are written
+# with the next ones, so only the last write, on closing, is worth a longer wait.
+WRITE_WAIT_MS = 100
+CLOSE_WAIT_MS = 2_000
+
 COLUMNS = "span_id, trace_id, parent_id, name, kind, start_ns, duration_ns, error, attributes"
 
 
@@ -43,6 +48,12 @@ class Store:
             self._db.execute("PRAGMA journal_mode = WAL")
             self._db.execute("PRAGMA synchronous = NORMAL")
             self._db.executescript(SCHEMA)
+        self.wait_for_lock(WRITE_WAIT_MS)
+
+    def wait_for_lock(self, milliseconds: int) -> None:
+        """How long a write may wait while another program writes to the file."""
+        with self._lock:
+            self._db.execute(f"PRAGMA busy_timeout = {milliseconds}")
 
     def write(self, rows: Iterable[tuple]) -> None:
         with self._lock, self._db:

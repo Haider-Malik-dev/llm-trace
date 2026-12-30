@@ -97,7 +97,8 @@ call takes hundreds of milliseconds, so this does not show.
 - **Tracing does not break the app.** If recording fails, the app still gets its own answer
   or its own exception. A value that cannot be stored as JSON is stored as text, and a span
   that ends after `close()` is dropped. If the file is locked or the disk is full, spans wait in
-  memory (up to 10,000) for the next write and a warning is logged.
+  memory (up to 10,000) for the next write and a warning is logged. Each write waits 0.1 s for a
+  locked file, and the last one, when the program ends, 2 s.
 - **Everything in the HTML is escaped**, because names and errors can contain text from outside.
 
 ## Limits

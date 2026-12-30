@@ -1,6 +1,8 @@
 import asyncio
 import contextvars
 import sqlite3
+import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
@@ -206,15 +208,32 @@ def test_a_locked_file_does_not_break_the_app_or_lose_spans(tracer, tmp_path, ca
     def answer():
         return "the answer"
 
-    tracer.store._db.execute("PRAGMA busy_timeout = 10")
     other = sqlite3.connect(tmp_path / "t.sqlite3", isolation_level=None)
     other.execute("BEGIN IMMEDIATE")
+    started = time.perf_counter()
     assert answer() == "the answer"
+    assert time.perf_counter() - started < 2  # it used to wait ten seconds, in every run
     assert "could not write 1 spans: database is locked" in caplog.text
     other.execute("ROLLBACK")
     other.close()
     answer()
     assert [t["name"] for t in tracer.store.traces()] == ["answer", "answer"]
+
+
+def test_closing_waits_longer_for_a_locked_file(tmp_path):
+    tracer = Tracer(tmp_path / "x.sqlite3")
+    other = sqlite3.connect(tmp_path / "x.sqlite3", isolation_level=None, check_same_thread=False)
+    other.execute("BEGIN IMMEDIATE")
+    with tracer.span("last run"):
+        pass
+    release = threading.Timer(0.5, other.execute, ["ROLLBACK"])
+    release.start()
+    tracer.close()  # the last chance to store the span
+    release.join()
+    other.close()
+    store = Store(tmp_path / "x.sqlite3")
+    assert [t["name"] for t in store.traces()] == ["last run"]
+    store.close()
 
 
 def test_a_file_that_stays_locked_is_not_retried_for_every_span(tracer, monkeypatch):
