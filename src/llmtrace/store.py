@@ -94,8 +94,10 @@ class Store:
                    COUNT(*) AS spans,
                    SUM(s.error IS NOT NULL) AS failed_spans,
                    SUM(s.kind = 'llm') AS llm_calls,
-                   SUM(COALESCE(json_extract(s.attributes, '$.input_tokens'), 0)) AS input_tokens,
-                   SUM(COALESCE(json_extract(s.attributes, '$.output_tokens'), 0)) AS output_tokens
+                   COALESCE(SUM(CAST(json_extract(s.attributes, '$.input_tokens') AS INTEGER)), 0)
+                       AS input_tokens,
+                   COALESCE(SUM(CAST(json_extract(s.attributes, '$.output_tokens') AS INTEGER)), 0)
+                       AS output_tokens
             FROM ranked r JOIN spans s ON s.trace_id = r.trace_id
             WHERE r.place = 1
             GROUP BY r.id ORDER BY r.start_ns DESC, r.id DESC LIMIT ?
@@ -141,8 +143,8 @@ class Store:
                     "failed": sum(i["error"] is not None for i in items),
                     "p50_ns": percentile(times, 50),
                     "p95_ns": percentile(times, 95),
-                    "input_tokens": sum(i["attributes"].get("input_tokens", 0) for i in items),
-                    "output_tokens": sum(i["attributes"].get("output_tokens", 0) for i in items),
+                    "input_tokens": sum(count(i["attributes"], "input_tokens") for i in items),
+                    "output_tokens": sum(count(i["attributes"], "output_tokens") for i in items),
                 }
             )
         return result
@@ -150,6 +152,14 @@ class Store:
     def close(self) -> None:
         with self._lock:
             self._db.close()
+
+
+def count(attributes: dict, name: str) -> int:
+    """A token count. An app that sets its own may set anything, so what is no number is 0."""
+    try:
+        return int(attributes.get(name) or 0)
+    except (TypeError, ValueError):
+        return 0
 
 
 def percentile(ordered: list[int], p: int) -> int:

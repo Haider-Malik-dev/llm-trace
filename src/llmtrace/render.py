@@ -5,6 +5,9 @@ from __future__ import annotations
 import json
 from datetime import UTC, datetime
 from html import escape
+from typing import Any
+
+from llmtrace.store import count
 
 
 def duration(ns: int) -> str:
@@ -20,9 +23,9 @@ def when(ns: int) -> str:
 
 
 def tokens(attributes: dict) -> str:
-    if "output_tokens" not in attributes:
+    if attributes.get("output_tokens") is None:
         return ""
-    return f"{attributes.get('input_tokens', 0):,} in, {attributes['output_tokens']:,} out"
+    return f"{count(attributes, 'input_tokens'):,} in, {count(attributes, 'output_tokens'):,} out"
 
 
 def as_text(spans: list[dict]) -> str:
@@ -80,7 +83,7 @@ def as_html(spans: list[dict]) -> str:
     llm = [s for s in spans if s["kind"] == "llm"]
     used = tokens(
         {
-            key: sum(s["attributes"].get(key, 0) for s in llm)
+            key: sum(count(s["attributes"], key) for s in llm)
             for key in ("input_tokens", "output_tokens")
         }
     )
@@ -96,6 +99,10 @@ def as_html(spans: list[dict]) -> str:
     )
 
 
+def _shown(value: Any) -> str:
+    return value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+
+
 def _row(span: dict, begin: int, total: int) -> str:
     left = (span["start_ns"] - begin) / total * 100
     width = min(span["duration_ns"] / total * 100, 100 - left)
@@ -104,8 +111,7 @@ def _row(span: dict, begin: int, total: int) -> str:
     small = f"<small>{escape(note)}</small>" if note else ""
     fields = {"kind": span["kind"], "started": when(span["start_ns"]), **span["attributes"]}
     details = "".join(
-        f"<dt>{escape(str(k))}</dt><dd>{escape(v if isinstance(v, str) else json.dumps(v))}</dd>"
-        for k, v in fields.items()
+        f"<dt>{escape(str(k))}</dt><dd>{escape(_shown(v))}</dd>" for k, v in fields.items()
     )
     return (
         f'<details class="{kind}{" failed" if span["error"] else ""}"><summary>'

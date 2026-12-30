@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 from typing import Annotated
 
@@ -15,6 +16,12 @@ app = typer.Typer(no_args_is_help=True, add_completion=False, help=__doc__)
 Db = Annotated[Path, typer.Option("--db", help="Trace file")]
 TraceId = Annotated[str, typer.Argument(help="Trace id, its first characters, or latest")]
 DEFAULT_DB = Path("traces.sqlite3")
+
+
+@app.callback()
+def _utf8_output() -> None:
+    # Windows gives a pipe the local code page, which cannot hold every name.
+    sys.stdout.reconfigure(encoding="utf-8")
 
 
 def _open(path: Path) -> Store:
@@ -58,7 +65,8 @@ def html(
     out: Annotated[Path, typer.Option("--out", "-o")] = Path("trace.html"),
 ) -> None:
     """One trace as a single HTML file."""
-    out.write_text(as_html(_spans(db, trace_id)), encoding="utf-8")
+    # Captured text may be cut inside an emoji, and half of one has no UTF-8 form.
+    out.write_text(as_html(_spans(db, trace_id)), encoding="utf-8", errors="replace")
     typer.echo(f"saved {out}")
 
 

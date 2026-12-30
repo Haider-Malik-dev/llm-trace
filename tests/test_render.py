@@ -1,4 +1,7 @@
+import os
 import re
+import subprocess
+import sys
 
 from typer.testing import CliRunner
 
@@ -48,6 +51,54 @@ def test_bars_stay_inside_the_track(tracer):
     page = as_html(tracer.store.trace("latest"))
     for left, width in re.findall(r"left:([\d.]+)%;width:([\d.]+)%", page):
         assert float(left) + float(width) <= 100.01
+
+
+def test_token_counts_that_are_missing_or_not_numbers(tracer):
+    with tracer.span("root"):
+        with tracer.span("claude", "llm", input_tokens=None, output_tokens=40):
+            pass
+        with tracer.span("claude", "llm", input_tokens="12", output_tokens=None):
+            pass
+        with tracer.span("claude", "llm", input_tokens="many", output_tokens=2):
+            pass
+    spans = tracer.store.trace("latest")
+    _, first, second, third = as_text(spans).splitlines()
+    assert first.endswith("0 in, 40 out")
+    assert "out" not in second
+    assert third.endswith("0 in, 2 out")
+    assert "tokens 12 in, 42 out" in as_html(spans)
+    (model,) = [s for s in tracer.store.stats() if s["name"] == "claude"]
+    assert (model["input_tokens"], model["output_tokens"]) == (12, 42)
+    (run,) = tracer.store.traces()
+    assert f"{run['input_tokens']} {run['output_tokens']}" == "12 42"
+
+
+def test_html_shows_other_alphabets_as_they_are(tracer):
+    with tracer.span("root", cities=["Zürich", "كراچی"]):
+        pass
+    page = as_html(tracer.store.trace("latest"))
+    assert "Zürich" in page and "كراچی" in page
+
+
+def test_cli_output_that_a_windows_code_page_cannot_hold(tmp_path):
+    db = tmp_path / "t.sqlite3"
+    tracer = Tracer(db)
+    with tracer.span("検索", note="cut inside an emoji: \ud83d"):
+        pass
+    tracer.close()
+    # What a pipe gets on Windows.
+    env = {**os.environ, "PYTHONIOENCODING": "cp1252", "PYTHONUTF8": "0"}
+    for command in ("list", "show", "stats"):
+        result = subprocess.run(
+            [sys.executable, "-m", "llmtrace.cli", command, "--db", str(db)],
+            capture_output=True,
+            env=env,
+        )
+        assert result.returncode == 0, result.stderr.decode()
+        assert "検索" in result.stdout.decode("utf-8")
+    out = tmp_path / "t.html"
+    assert runner.invoke(app, ["html", "--db", str(db), "-o", str(out)]).exit_code == 0
+    assert "cut inside an emoji: ?" in out.read_text(encoding="utf-8")
 
 
 def test_cli(tmp_path):
