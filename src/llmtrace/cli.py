@@ -9,7 +9,7 @@ from typing import Annotated
 import typer
 
 from llmtrace.render import as_html, as_text, duration, when
-from llmtrace.store import Store, TraceNotFound
+from llmtrace.store import Store, TraceNotFound, is_trace_file
 
 app = typer.Typer(no_args_is_help=True, add_completion=False, help=__doc__)
 
@@ -27,6 +27,9 @@ def _utf8_output() -> None:
 def _open(path: Path) -> Store:
     if not path.exists():
         typer.echo(f"{path} not found", err=True)
+        raise typer.Exit(2)
+    if not is_trace_file(path):  # opening a Store would add its table to any database
+        typer.echo(f"{path} is not a trace file", err=True)
         raise typer.Exit(2)
     return Store(path)
 

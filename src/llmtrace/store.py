@@ -6,6 +6,7 @@ import json
 import sqlite3
 import threading
 from collections.abc import Iterable
+from contextlib import closing
 from pathlib import Path
 from typing import Any
 
@@ -152,6 +153,16 @@ class Store:
     def close(self) -> None:
         with self._lock:
             self._db.close()
+
+
+def is_trace_file(path: Path) -> bool:
+    """Whether spans can be read from ``path``. Looking does not change the file."""
+    try:
+        with closing(sqlite3.connect(f"{path.resolve().as_uri()}?mode=rw", uri=True)) as db:
+            db.execute(f"SELECT {COLUMNS} FROM spans LIMIT 0")
+    except sqlite3.DatabaseError:
+        return False
+    return True
 
 
 def count(attributes: dict, name: str) -> int:

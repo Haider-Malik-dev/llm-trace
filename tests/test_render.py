@@ -1,5 +1,6 @@
 import os
 import re
+import sqlite3
 import subprocess
 import sys
 
@@ -117,6 +118,36 @@ def test_cli(tmp_path):
     assert out.read_text(encoding="utf-8").startswith("<!DOCTYPE html>")
     assert runner.invoke(app, ["show", "nope", "--db", str(db)]).exit_code == 1
     assert runner.invoke(app, ["list", "--db", str(tmp_path / "no.sqlite3")]).exit_code == 2
+
+
+def test_cli_leaves_other_files_alone(tmp_path):
+    notes = tmp_path / "notes.txt"
+    notes.write_text("not a database, but longer than the header of one " * 10, encoding="utf-8")
+    other = tmp_path / "customers.sqlite3"
+    db = sqlite3.connect(other)
+    db.execute("CREATE TABLE customers (id)")
+    db.commit()
+    db.close()
+    before = other.read_bytes()
+    for path in (notes, other, tmp_path):
+        for command in ("list", "show", "stats", "html"):
+            result = runner.invoke(app, [command, "--db", str(path)])
+            assert result.exit_code == 2, result.output
+            assert "is not a trace file" in result.output
+    assert other.read_bytes() == before
+
+
+def test_cli_reads_a_trace_file_while_the_app_writes_to_it(tmp_path):
+    db = tmp_path / "t.sqlite3"
+    tracer = Tracer(db)
+    with tracer.span("first run"):
+        pass
+    app_writing = sqlite3.connect(db, isolation_level=None)
+    app_writing.execute("BEGIN IMMEDIATE")
+    result = runner.invoke(app, ["list", "--db", str(db)])
+    assert result.exit_code == 0 and "first run" in result.output
+    app_writing.close()
+    tracer.close()
 
 
 def test_cli_marks_a_run_that_never_finished(tmp_path):
