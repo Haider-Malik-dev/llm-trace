@@ -1,4 +1,4 @@
-"""Record every ``messages.create`` call of an Anthropic client."""
+"""Record the ``messages.create`` and ``messages.parse`` calls of an Anthropic client."""
 
 from __future__ import annotations
 
@@ -6,6 +6,7 @@ import functools
 import inspect
 import logging
 from collections.abc import Callable, Sized
+from contextlib import suppress
 from typing import Any
 
 from llmtrace.tracer import Span, Tracer, content
@@ -24,11 +25,13 @@ log = logging.getLogger("llmtrace")
 def instrument[C](client: C, tracer: Tracer) -> C:
     """Patch this client, sync or async, and return it. Other clients are not affected.
 
-    Covers ``client.messages.create`` and ``client.beta.messages.create``.
+    Covers ``create`` and ``parse`` of ``client.messages`` and ``client.beta.messages``.
     """
     for resource in (client.messages, client.beta.messages):
-        if not getattr(resource.create, "__llmtrace__", False):
-            resource.create = _traced(resource.create, tracer)
+        for name in ("create", "parse"):
+            method = getattr(resource, name, None)
+            if method and not getattr(method, "__llmtrace__", False):
+                setattr(resource, name, _traced(method, tracer))
     return client
 
 
@@ -41,9 +44,12 @@ def _traced(create: Callable, tracer: Tracer) -> Callable:
         async def traced(*args: Any, **kwargs: Any) -> Any:
             with tracer.span(_label(kwargs), "llm") as span:
                 _request(span, kwargs, tracer.capture_content)
-                message = await create(*args, **kwargs)
+                answer = message = await create(*args, **kwargs)
+                if _is_raw(answer):
+                    with suppress(Exception):
+                        message = await answer.parse()
                 _response(span, message, tracer.capture_content)
-                return message
+                return answer
 
     else:
 
@@ -51,12 +57,24 @@ def _traced(create: Callable, tracer: Tracer) -> Callable:
         def traced(*args: Any, **kwargs: Any) -> Any:
             with tracer.span(_label(kwargs), "llm") as span:
                 _request(span, kwargs, tracer.capture_content)
-                message = create(*args, **kwargs)
+                answer = message = create(*args, **kwargs)
+                if _is_raw(answer):
+                    with suppress(Exception):
+                        message = answer.parse()
                 _response(span, message, tracer.capture_content)
-                return message
+                return answer
 
     traced.__llmtrace__ = True
     return traced
+
+
+def _is_raw(answer: Any) -> bool:
+    """Whether ``with_raw_response`` was used and the body has arrived.
+
+    Parsing it is safe then, and the SDK keeps the result for when the app does the same. The
+    body of ``with_streaming_response`` is still open and belongs to the app.
+    """
+    return bool(getattr(getattr(answer, "http_response", None), "is_closed", False))
 
 
 def _label(kwargs: dict) -> str:

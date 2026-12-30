@@ -84,7 +84,7 @@ call takes hundreds of milliseconds, so this does not show.
 | Module | Responsibility |
 | --- | --- |
 | `tracer.py` | Spans, the decorator, buffering, what counts as content |
-| `sdk.py` | Wraps `messages.create` of one client, beta endpoint included |
+| `sdk.py` | Wraps `messages.create` and `messages.parse` of one client, beta endpoint included |
 | `store.py` | The SQLite table, tree order, totals and percentiles |
 | `render.py` | The text tree and the HTML page |
 
@@ -104,7 +104,7 @@ call takes hundreds of milliseconds, so this does not show.
 ## Limits
 
 - With `stream=True` the call is recorded, but without tokens, and its duration ends when the stream
-  opens. `messages.stream()` and the tool runner are not covered.
+  opens. `messages.stream()` and `with_streaming_response` are not covered.
 - Tokens, but no cost. Prices change, and
   [llm-gateway](https://github.com/Haider-Malik-dev/llm-gateway) already keeps a cost log.
 - One machine. There is no export to OpenTelemetry.

@@ -80,6 +80,56 @@ def test_an_answer_the_tracer_cannot_read_still_reaches_the_app(tracer):
     assert tracer.store.trace("latest")[0]["attributes"]["output_tokens"] == 30
 
 
+def test_parse_is_recorded(tracer):
+    make(tracer).messages.parse(**ASK)
+    make(tracer).beta.messages.parse(**ASK)
+    for run in tracer.store.traces():
+        (span,) = tracer.store.trace(run["trace_id"])
+        assert (span["name"], span["kind"]) == ("claude-opus-5-5", "llm")
+        assert span["attributes"]["output_tokens"] == 30
+    assert len(tracer.store.traces()) == 2
+
+
+def test_the_beta_tool_runner_is_recorded(tracer):
+    @anthropic.beta_tool
+    def find_policy(n: int) -> str:
+        """Find a policy."""
+        return "active"
+
+    done = {**REPLY, "content": [{"type": "text", "text": "Done."}], "stop_reason": "end_turn"}
+    replies = iter([REPLY, done])
+    http = httpx2.Client(
+        transport=httpx2.MockTransport(lambda _: httpx2.Response(200, json=next(replies)))
+    )
+    client = anthropic.Anthropic(api_key="k", base_url="https://api.example", http_client=http)
+    runner = instrument(client, tracer).beta.messages.tool_runner(**ASK, tools=[find_policy])
+    assert runner.until_done().content[0].text == "Done."
+    assert [t["output_tokens"] for t in tracer.store.traces()] == [30, 30]
+
+
+def test_raw_responses_are_recorded_with_tokens(tracer):
+    raw = make(tracer).messages.with_raw_response.create(**ASK)
+    (span,) = tracer.store.trace("latest")
+    assert (span["attributes"]["input_tokens"], span["attributes"]["output_tokens"]) == (120, 30)
+    assert span["attributes"]["request_id"] == "req_9"
+    assert raw.headers["request-id"] == "req_9"
+    assert raw.parse().usage.output_tokens == 30
+
+
+def test_a_response_the_app_wants_to_read_itself_is_left_unread(tracer):
+    body = json.dumps(REPLY).encode()
+    http = httpx2.Client(  # a body that arrives in pieces, as over a network
+        transport=httpx2.MockTransport(
+            lambda _: httpx2.Response(200, content=(body[i : i + 50] for i in range(0, 999, 50)))
+        )
+    )
+    client = anthropic.Anthropic(api_key="k", base_url="https://api.example", http_client=http)
+    with instrument(client, tracer).messages.with_streaming_response.create(**ASK) as response:
+        (span,) = tracer.store.trace("latest")
+        assert "".join(response.iter_text()) == body.decode()
+    assert span["attributes"] == {"messages": 1, "max_tokens": 100, "streamed": True}
+
+
 def test_beta_calls_are_recorded_too(tracer):
     make(tracer).beta.messages.create(**ASK)
     (span,) = tracer.store.trace("latest")
@@ -116,13 +166,19 @@ def test_async_client(tracer):
         client = anthropic.AsyncAnthropic(
             api_key="k", base_url="https://api.example", http_client=http
         )
+        instrument(client, tracer)
         with tracer.span("root"):
-            await instrument(client, tracer).messages.create(**ASK)
+            await client.messages.create(**ASK)
+            await client.messages.parse(**ASK)
+            raw = await client.messages.with_raw_response.create(**ASK)
+            assert (await raw.parse()).usage.output_tokens == 30
 
     asyncio.run(main())
-    root, call = tracer.store.trace("latest")
-    assert call["parent_id"] == root["span_id"]
-    assert call["attributes"]["output_tokens"] == 30
+    root, *calls = tracer.store.trace("latest")
+    assert len(calls) == 3
+    for call in calls:
+        assert call["parent_id"] == root["span_id"]
+        assert call["attributes"]["output_tokens"] == 30
 
 
 def test_instrumenting_twice_records_once(tracer):
