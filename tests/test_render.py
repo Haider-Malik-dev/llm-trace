@@ -1,3 +1,4 @@
+import contextlib
 import os
 import re
 import sqlite3
@@ -148,6 +149,19 @@ def test_cli_reads_a_trace_file_while_the_app_writes_to_it(tmp_path):
     assert result.exit_code == 0 and "first run" in result.output
     app_writing.close()
     tracer.close()
+
+
+def test_control_characters_do_not_reach_the_terminal(tmp_path):
+    db = tmp_path / "t.sqlite3"
+    tracer = Tracer(db, capture_content=True)
+    with contextlib.suppress(ValueError), tracer.span("read\x1b[2J mail\r\nall good", "to\bol"):
+        raise ValueError("no \u202etxt.exe\nroot  step  1 ms")
+    tracer.close()
+    for command, lines in (("list", 1), ("show", 1), ("stats", 2)):
+        shown = runner.invoke(app, [command, "--db", str(db)], color=True).stdout
+        assert "read\\x1b[2J mail all good" in shown
+        assert not re.search("[\x00-\x08\x0b-\x1f\u202e]", shown.replace("\r\n", "\n"))
+        assert len(shown.splitlines()) == lines
 
 
 def test_cli_marks_a_run_that_never_finished(tmp_path):

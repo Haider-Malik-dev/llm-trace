@@ -3,11 +3,21 @@
 from __future__ import annotations
 
 import json
+import re
 from datetime import UTC, datetime
 from html import escape
 from typing import Any
 
 from llmtrace.store import count
+
+# Characters that move the cursor, change the terminal or turn the text around.
+CONTROL = re.compile("[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]")
+
+
+def one_line(text: str) -> str:
+    """Text for one line of a terminal. A name or an error can hold what a model or a user wrote."""
+    text = " ".join(text.splitlines())
+    return CONTROL.sub(lambda m: m.group().encode("unicode_escape").decode(), text)
 
 
 def duration(ns: int) -> str:
@@ -29,13 +39,14 @@ def tokens(attributes: dict) -> str:
 
 
 def as_text(spans: list[dict]) -> str:
-    names = [f"{'  ' * s['depth']}{s['name']}" for s in spans]
+    names = [f"{'  ' * s['depth']}{one_line(s['name'])}" for s in spans]
     width = max(map(len, names))
     lines = []
     for name, span in zip(names, spans, strict=True):
-        parts = [f"{name:<{width}}", f"{span['kind']:<5}", f"{duration(span['duration_ns']):>8}"]
+        kind = one_line(span["kind"])
+        parts = [f"{name:<{width}}", f"{kind:<5}", f"{duration(span['duration_ns']):>8}"]
         parts += [tokens(span["attributes"])]
-        parts += [f"failed: {span['error']}"] if span["error"] else []
+        parts += [f"failed: {one_line(span['error'])}"] if span["error"] else []
         lines.append("  ".join(parts).rstrip())
     return "\n".join(lines)
 

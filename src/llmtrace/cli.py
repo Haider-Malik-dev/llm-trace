@@ -8,7 +8,7 @@ from typing import Annotated
 
 import typer
 
-from llmtrace.render import as_html, as_text, duration, when
+from llmtrace.render import as_html, as_text, duration, one_line, when
 from llmtrace.store import Store, TraceNotFound, is_trace_file
 
 app = typer.Typer(no_args_is_help=True, add_completion=False, help=__doc__)
@@ -50,7 +50,7 @@ def list_traces(db: Db = DEFAULT_DB, limit: int = 20) -> None:
         unfinished = "" if t["finished"] else ", not finished"
         typer.echo(
             f"{t['trace_id'][:8]}  {when(t['start_ns'])}  {duration(t['duration_ns']):>8}  "
-            f"{t['name']}  ({t['spans']} spans, {t['llm_calls']} model calls, "
+            f"{one_line(t['name'])}  ({t['spans']} spans, {t['llm_calls']} model calls, "
             f"{t['input_tokens']:,} in, {t['output_tokens']:,} out{failed}{unfinished})"
         )
 
@@ -79,7 +79,7 @@ def stats(db: Db = DEFAULT_DB) -> None:
     typer.echo(f"{'kind':<6}{'name':<28}{'calls':>7}{'failed':>8}{'p50':>10}{'p95':>10}")
     for s in _open(db).stats():
         typer.echo(
-            f"{s['kind']:<6}{s['name']:<28}{s['calls']:>7}{s['failed']:>8}"
+            f"{one_line(s['kind']):<6}{one_line(s['name']):<28}{s['calls']:>7}{s['failed']:>8}"
             f"{duration(s['p50_ns']):>10}{duration(s['p95_ns']):>10}"
         )
 

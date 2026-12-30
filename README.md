@@ -102,7 +102,9 @@ this does not show.
   that ends after `close()` is dropped. If the file is locked or the disk is full, spans wait in
   memory (up to 10,000) for the next write and a warning is logged. Each write waits 0.1 s for a
   locked file, and the last one, when the program ends, 2 s.
-- **Everything in the HTML is escaped**, because names and errors can contain text from outside.
+- **Everything in the HTML is escaped**, because names and errors can contain text from outside. In
+  the terminal a line break in them becomes a space, and a control character is shown (`\x1b`)
+  instead of sent, so they cannot clear the screen or add lines of their own.
 
 ## Limits
 
