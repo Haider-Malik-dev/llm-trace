@@ -137,6 +137,50 @@ def test_captured_arguments_json_cannot_encode_do_not_stop_the_call(tmp_path):
     tracer.close()
 
 
+class Unprintable(Exception):
+    def __str__(self):
+        raise RuntimeError("not bound to a session")
+
+
+@pytest.mark.parametrize(
+    ("error", "recorded"),
+    [
+        (LookupError("cut inside an emoji: \ud83d"), "LookupError: cut inside an emoji: ?"),
+        (Unprintable(), "Unprintable: <Unprintable>"),
+    ],
+)
+def test_the_app_gets_its_own_error_back(tmp_path, error, recorded):
+    tracer = Tracer(tmp_path / "c.sqlite3", capture_content=True)
+    with pytest.raises(type(error)) as caught, tracer.span("root"):
+        raise error
+    assert caught.value is error
+    assert tracer.store.trace("latest")[0]["error"] == recorded
+    tracer.close()
+
+
+@pytest.mark.parametrize("name", [None, Unprintable(), "cut inside an emoji: \ud83d"])
+def test_a_name_that_is_not_text_does_not_block_later_spans(tracer, name):
+    with tracer.span(name, kind=name):
+        pass
+    with tracer.span("later"):
+        pass
+    assert tracer.store.traces()[0]["name"] == "later"
+    assert len(tracer.store.traces()) == 2
+
+
+def test_a_generator_may_be_resumed_in_another_context(tracer):
+    # What a web framework does with the body of a streamed response.
+    def body():
+        with tracer.span("stream reply"):
+            yield "a"
+            yield "b"
+
+    chunks = body()
+    received = [contextvars.copy_context().run(next, chunks, None) for _ in range(3)]
+    assert received == ["a", "b", None]
+    assert tracer.store.trace("latest")[0]["name"] == "stream reply"
+
+
 def test_generators_are_refused(tracer):
     with pytest.raises(TypeError, match="generator"):
 

@@ -59,6 +59,27 @@ def test_call_is_recorded_without_content(tracer):
     }
 
 
+def test_messages_may_be_any_iterable(tracer):
+    # The SDK takes a generator, which has no length and can be read only once.
+    sent = []
+
+    def handle(request):
+        sent.append(json.loads(request.content)["messages"])
+        return httpx2.Response(200, json=REPLY)
+
+    http = httpx2.Client(transport=httpx2.MockTransport(handle))
+    client = anthropic.Anthropic(api_key="k", base_url="https://api.example", http_client=http)
+    instrument(client, tracer).messages.create(**{**ASK, "messages": iter(ASK["messages"])})
+    assert sent == [ASK["messages"]]
+    assert tracer.store.trace("latest")[0]["attributes"]["output_tokens"] == 30
+
+
+def test_an_answer_the_tracer_cannot_read_still_reaches_the_app(tracer):
+    odd = {**REPLY, "content": None}
+    assert make(tracer, body=odd).messages.create(**ASK).content is None
+    assert tracer.store.trace("latest")[0]["attributes"]["output_tokens"] == 30
+
+
 def test_beta_calls_are_recorded_too(tracer):
     make(tracer).beta.messages.create(**ASK)
     (span,) = tracer.store.trace("latest")

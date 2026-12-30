@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import functools
 import inspect
-from collections.abc import Callable
+import logging
+from collections.abc import Callable, Sized
 from typing import Any
 
 from llmtrace.tracer import Span, Tracer, content
@@ -15,6 +16,9 @@ USAGE = {
     "cache_read_input_tokens": "cache_read_tokens",
     "cache_creation_input_tokens": "cache_write_tokens",
 }
+
+
+log = logging.getLogger("llmtrace")
 
 
 def instrument[C](client: C, tracer: Tracer) -> C:
@@ -59,12 +63,30 @@ def _label(kwargs: dict) -> str:
     return str(kwargs.get("model", "messages.create"))
 
 
+def _never_raises(record: Callable) -> Callable:
+    """A call that was paid for must reach the app, whatever the tracer makes of it."""
+
+    @functools.wraps(record)
+    def guarded(*args: Any) -> None:
+        try:
+            record(*args)
+        except Exception:
+            log.warning("could not record all of a model call", exc_info=True)
+
+    return guarded
+
+
+@_never_raises
 def _request(span: Span, kwargs: dict, capture: bool) -> None:
-    span.set(messages=len(kwargs.get("messages") or ()), max_tokens=kwargs.get("max_tokens"))
+    messages = kwargs.get("messages")
+    if isinstance(messages, Sized):  # a generator is left alone, the SDK has yet to read it
+        span.set(messages=len(messages))
+    span.set(max_tokens=kwargs.get("max_tokens"))
     if capture:
-        span.set(input=content(kwargs.get("messages")))
+        span.set(input=content(messages))
 
 
+@_never_raises
 def _response(span: Span, message: Any, capture: bool) -> None:
     usage = getattr(message, "usage", None)
     if usage is None:  # stream=True returns before any tokens exist

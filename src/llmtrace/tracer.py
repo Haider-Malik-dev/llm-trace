@@ -12,7 +12,7 @@ import sqlite3
 import threading
 import time
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
@@ -74,7 +74,10 @@ class Tracer:
             raise
         finally:
             duration = time.perf_counter_ns() - started
-            self._current.reset(token)
+            # A web framework may resume a generator in another context than it started in. The
+            # parent set there is out of reach then, and nothing in this context needs undoing.
+            with suppress(ValueError):
+                self._current.reset(token)
             self._record(span, start_ns, duration)
 
     def trace[F: Callable](self, name: str | F | None = None, kind: str = "step") -> F:
@@ -124,11 +127,11 @@ class Tracer:
             span.span_id,
             span.trace_id,
             span.parent_id,
-            span.name,
-            span.kind,
+            _text(span.name),
+            _text(span.kind),
             start_ns,
             duration_ns,
-            span.error,
+            None if span.error is None else _text(span.error),
             _attributes_json(span.attributes),
         )
         with self._lock:
@@ -199,7 +202,16 @@ def _repr(value: Any) -> str:
         return f"<{type(value).__name__}>"
 
 
+def _text(value: Any) -> str:
+    """Text SQLite accepts. A string cut inside an emoji ends in half of one, which it refuses."""
+    try:
+        text = str(value)
+    except Exception:
+        text = f"<{type(value).__name__}>"
+    return text.encode("utf-8", "replace").decode("utf-8")
+
+
 def _describe(error: BaseException, with_message: bool) -> str:
     """The exception type. The message can quote user data, so it counts as content."""
     kind = type(error).__name__
-    return f"{kind}: {error}"[:500] if with_message else kind
+    return f"{kind}: {_text(error)}"[:500] if with_message else kind

@@ -94,8 +94,9 @@ call takes hundreds of milliseconds, so this does not show.
 - **Spans are written when a run finishes**, or every 100 spans. If the process is killed, up to 99
   finished spans of the current run are lost. Children whose parent never finished are still shown,
   and `llmtrace list` marks the run as not finished.
-- **Tracing does not break the app.** A value that cannot be stored as JSON is stored as text, and a
-  span that ends after `close()` is dropped. If the file is locked or the disk is full, spans wait in
+- **Tracing does not break the app.** If recording fails, the app still gets its own answer
+  or its own exception. A value that cannot be stored as JSON is stored as text, and a span
+  that ends after `close()` is dropped. If the file is locked or the disk is full, spans wait in
   memory (up to 10,000) for the next write and a warning is logged.
 - **Everything in the HTML is escaped**, because names and errors can contain text from outside.
 
