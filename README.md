@@ -67,7 +67,7 @@ token counts are invented.
 | Model, stop reason, request id, tools called | yes | yes |
 | Input, output and cache tokens | yes | yes |
 | Exception | type only | type and message |
-| Prompts, replies, function arguments and results | no | yes, up to 20,000 characters each |
+| Prompts (system prompt included), replies, function arguments and results | no | yes, up to 20,000 characters each |
 
 Content is off by default because prompts tend to hold customer data, and a trace file is easy to
 attach to a ticket without thinking. The exception message counts as content for the same reason:

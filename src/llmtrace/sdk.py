@@ -172,6 +172,8 @@ def _request(span: Span, kwargs: dict, capture: bool) -> None:
         span.set(messages=len(messages))
     span.set(max_tokens=kwargs.get("max_tokens"))
     if capture:
+        if isinstance(system := kwargs.get("system"), str | list):  # not the SDK's "omitted"
+            span.set(system=content(system))
         span.set(input=content(messages))
 
 

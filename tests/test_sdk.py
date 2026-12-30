@@ -307,6 +307,24 @@ def test_content_when_asked_for(tmp_path):
     tracer.close()
 
 
+def test_the_system_prompt_is_part_of_the_prompt(tracer, tmp_path):
+    blocks = [{"type": "text", "text": "You answer Priya's questions."}]
+    full = Tracer(tmp_path / "c.sqlite3", capture_content=True)
+    for recorder in (tracer, full):
+        client = make(recorder)
+        with recorder.span("root"):
+            client.messages.create(**ASK, system="You are a claims assistant.")
+            client.messages.create(**ASK, system=blocks)
+            client.messages.create(**ASK, system=anthropic.omit)
+    _, *plain = tracer.store.trace("latest")
+    assert not any("system" in call["attributes"] for call in plain)
+    _, text, listed, omitted = full.store.trace("latest")
+    assert text["attributes"]["system"] == "You are a claims assistant."
+    assert json.loads(listed["attributes"]["system"]) == blocks
+    assert "system" not in omitted["attributes"]
+    full.close()
+
+
 def test_api_error_is_recorded_and_raised(tracer):
     error = {"type": "error", "error": {"type": "overloaded_error", "message": "busy"}}
     with pytest.raises(anthropic.APIStatusError):
