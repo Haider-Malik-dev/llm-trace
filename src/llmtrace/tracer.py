@@ -11,7 +11,7 @@ import secrets
 import sqlite3
 import threading
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Coroutine, Iterator
 from contextlib import contextmanager, suppress
 from contextvars import ContextVar
 from dataclasses import fields, is_dataclass
@@ -133,12 +133,31 @@ class Tracer:
                     with self.span(label, kind) as span:
                         before(span, args, kwargs)
                         result = fn(*args, **kwargs)
-                        after(span, result)
-                        return result
+                        if not inspect.iscoroutine(result):
+                            after(span, result)
+                            return result
+                    # A lambda, or a method that passes on the call of an async client. The work
+                    # has not started yet.
+                    return self._finish(span, result, after)
 
             return wrapper
 
         return decorate
+
+    async def _finish(self, span: Span, work: Coroutine, after: Callable[[Span, Any], None]) -> Any:
+        """Await the coroutine a plain function returned, and record its span again at the end."""
+        token = self._current.set(span)
+        try:
+            result = await work
+            after(span, result)
+        except BaseException as error:
+            self.extend(span, error)
+            raise
+        finally:
+            with suppress(ValueError):  # as in span
+                self._current.reset(token)
+        self.extend(span)
+        return result
 
     def _record(self, span: Span, duration_ns: int, flush: bool = False) -> None:
         row = (

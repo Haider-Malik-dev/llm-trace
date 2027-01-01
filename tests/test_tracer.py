@@ -69,6 +69,38 @@ def test_async_tasks_keep_their_own_parent(tracer):
     assert {parents[s["parent_id"]] for s in inners} == {"a", "b"}
 
 
+def test_a_plain_function_that_returns_a_coroutine_is_timed_to_its_end(tmp_path):
+    tracer = Tracer(tmp_path / "coroutine.sqlite3", capture_content=True)
+
+    async def fetch(url):
+        with tracer.span("connect"):
+            await asyncio.sleep(0.05)
+        if url == "bad":
+            raise ConnectionError("refused")
+        return {"status": 200}
+
+    get = tracer.trace("get")(lambda url: fetch(url))
+
+    async def main():
+        with tracer.span("root"):
+            assert await get("good") == {"status": 200}
+            with pytest.raises(ConnectionError):
+                await get("bad")
+            with tracer.span("after"):
+                pass
+
+    asyncio.run(main())
+    spans = tracer.store.trace("latest")
+    tracer.close()
+    assert shape(spans) == [
+        (0, "root"), (1, "get"), (2, "connect"), (1, "get"), (2, "connect"), (1, "after")
+    ]  # fmt: skip
+    good, bad = spans[1], spans[3]
+    assert min(good["duration_ns"], bad["duration_ns"]) > 40_000_000
+    assert json.loads(good["attributes"]["output"]) == {"status": 200}
+    assert (good["error"], bad["error"]) == (None, "ConnectionError: refused")
+
+
 def test_threads_join_the_trace_with_a_copied_context(tracer):
     @tracer.trace
     def work():
