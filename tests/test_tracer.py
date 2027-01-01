@@ -1,9 +1,12 @@
 import asyncio
 import contextvars
+import json
 import sqlite3
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+from datetime import date
 
 import pytest
 
@@ -98,6 +101,18 @@ def test_content_when_asked_for(tmp_path):
     assert "Priya" in attributes["input"]
     assert attributes["output"] == "hello Priya"
     tracer.close()
+
+
+def test_a_dataclass_is_stored_with_its_fields():
+    @dataclass
+    class Policy:
+        number: str
+        starts: date
+
+    assert json.loads(content([Policy("MOT-1", date(2026, 3, 1))])) == [
+        {"number": "MOT-1", "starts": "2026-03-01"}
+    ]
+    assert content([Policy]).startswith('["<class')  # the class itself has no values
 
 
 def test_long_content_is_cut():

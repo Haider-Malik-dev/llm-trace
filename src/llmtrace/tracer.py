@@ -14,6 +14,7 @@ import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager, suppress
 from contextvars import ContextVar
+from dataclasses import fields, is_dataclass
 from pathlib import Path
 from typing import Any
 
@@ -190,12 +191,24 @@ def content(value: Any) -> str:
         text = value
     else:
         try:
-            text = json.dumps(value, default=str, ensure_ascii=False)
+            text = json.dumps(value, default=_plain, ensure_ascii=False)
         except Exception:
             text = _repr(value)
     if len(text) > MAX_CONTENT:
         return f"{text[:MAX_CONTENT]}... [{len(text) - MAX_CONTENT} more characters]"
     return text
+
+
+def _plain(value: Any) -> Any:
+    """A value JSON has no form for, as its fields or else as text.
+
+    Apps put the blocks of a reply, which are pydantic models, back into the next prompt.
+    """
+    if callable(dump := getattr(value, "model_dump", None)) and not isinstance(value, type):
+        return dump(mode="json")
+    if is_dataclass(value) and not isinstance(value, type):
+        return {field.name: getattr(value, field.name) for field in fields(value)}
+    return str(value)
 
 
 def _attributes_json(attributes: dict) -> str:

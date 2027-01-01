@@ -42,6 +42,21 @@ def make(tracer, **kwargs):
     return instrument(client, tracer)
 
 
+def test_a_reply_that_goes_back_into_the_prompt_is_stored_as_json(tmp_path):
+    tracer = Tracer(tmp_path / "x.sqlite3", capture_content=True)
+    client = make(tracer)
+    first = client.messages.create(**ASK)
+    client.messages.create(
+        **{**ASK, "messages": [*ASK["messages"], {"role": "assistant", "content": first.content}]}
+    )
+    (span,) = tracer.store.trace("latest")
+    (_, answer) = json.loads(span["attributes"]["input"])
+    text, tool = answer["content"]
+    assert (text["type"], text["text"]) == ("text", "Looking up Priya.")
+    assert (tool["name"], tool["input"]) == ("find_policy", {"n": 1})
+    tracer.close()
+
+
 def test_call_is_recorded_without_content(tracer):
     message = make(tracer).messages.create(**ASK)
     assert message.content[0].text == "Looking up Priya."
