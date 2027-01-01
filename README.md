@@ -53,7 +53,8 @@ answer question    step     1.90 s
 
 `llmtrace list` shows the latest runs, and `llmtrace html` writes the timeline as one file with no
 scripts and no outside requests. `llmtrace stats` adds up all runs, or with `--hours 24` only the last
-day: calls, failures, median and 95th percentile, and tokens in and out.
+day: calls, failures, median and 95th percentile, and tokens in and out. Tokens in are the whole
+prompt, the part that came from the prompt cache included; `show` also says how large that part was.
 
 ```console
 $ llmtrace stats

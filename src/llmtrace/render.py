@@ -8,7 +8,7 @@ from datetime import UTC, datetime
 from html import escape
 from typing import Any
 
-from llmtrace.store import count
+from llmtrace.store import PROMPT, count, prompt_tokens
 
 # Characters that move the cursor, change the terminal or turn the text around.
 CONTROL = re.compile("[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]")
@@ -35,7 +35,9 @@ def when(ns: int) -> str:
 def tokens(attributes: dict) -> str:
     if attributes.get("output_tokens") is None:
         return ""
-    return f"{count(attributes, 'input_tokens'):,} in, {count(attributes, 'output_tokens'):,} out"
+    cached = count(attributes, "cache_read_tokens")
+    note = f" ({cached:,} cached)" if cached else ""
+    return f"{prompt_tokens(attributes):,} in{note}, {count(attributes, 'output_tokens'):,} out"
 
 
 def as_text(spans: list[dict]) -> str:
@@ -93,10 +95,7 @@ def as_html(spans: list[dict]) -> str:
     total = max(max(s["start_ns"] + s["duration_ns"] for s in spans) - begin, 1)
     llm = [s for s in spans if s["kind"] == "llm"]
     used = tokens(
-        {
-            key: sum(count(s["attributes"], key) for s in llm)
-            for key in ("input_tokens", "output_tokens")
-        }
+        {key: sum(count(s["attributes"], key) for s in llm) for key in (*PROMPT, "output_tokens")}
     )
     title = escape(root["name"])
     calls = f"{len(llm)} model call{'' if len(llm) == 1 else 's'}"

@@ -76,6 +76,24 @@ def test_token_counts_that_are_missing_or_not_numbers(tracer):
     assert f"{run['input_tokens']} {run['output_tokens']}" == "12 42"
 
 
+def test_the_cached_part_of_a_prompt_counts(tracer):
+    with tracer.span("root"):
+        cached = {"cache_read_tokens": 50_000, "cache_write_tokens": 300}
+        with tracer.span("claude", "llm", input_tokens=12, output_tokens=5, **cached):
+            pass
+        with tracer.span("claude", "llm", input_tokens=100, output_tokens=7):
+            pass
+    spans = tracer.store.trace("latest")
+    _, first, second = as_text(spans).splitlines()
+    assert first.endswith("50,312 in (50,000 cached), 5 out")
+    assert second.endswith("100 in, 7 out")
+    assert "tokens 50,412 in (50,000 cached), 12 out" in as_html(spans)
+    (model,) = [s for s in tracer.store.stats() if s["name"] == "claude"]
+    assert model["input_tokens"] == 50_412
+    (run,) = tracer.store.traces()
+    assert (run["input_tokens"], run["output_tokens"]) == (50_412, 12)
+
+
 def test_html_shows_other_alphabets_as_they_are(tracer):
     with tracer.span("root", cities=["Zürich", "كراچی"]):
         pass

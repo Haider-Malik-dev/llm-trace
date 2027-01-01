@@ -31,6 +31,9 @@ CREATE INDEX IF NOT EXISTS roots_by_time ON spans (start_ns) WHERE parent_id IS 
 WRITE_WAIT_MS = 100
 CLOSE_WAIT_MS = 2_000
 
+# The API counts the cached parts of a prompt apart from the rest.
+PROMPT = ("input_tokens", "cache_read_tokens", "cache_write_tokens")
+
 COLUMNS = "span_id, trace_id, parent_id, name, kind, start_ns, duration_ns, error, attributes"
 
 # A streamed call is written when it opens and again when it ends.
@@ -82,7 +85,7 @@ class Store:
         stands in for it, and ``finished`` is 0.
         """
         return self._query(
-            """
+            f"""
             WITH ranked AS (
                 SELECT rowid AS id, *, ROW_NUMBER() OVER (
                     PARTITION BY trace_id ORDER BY parent_id IS NOT NULL, start_ns, rowid
@@ -95,10 +98,8 @@ class Store:
                    COUNT(*) AS spans,
                    SUM(s.error IS NOT NULL) AS failed_spans,
                    SUM(s.kind = 'llm') AS llm_calls,
-                   COALESCE(SUM(CAST(json_extract(s.attributes, '$.input_tokens') AS INTEGER)), 0)
-                       AS input_tokens,
-                   COALESCE(SUM(CAST(json_extract(s.attributes, '$.output_tokens') AS INTEGER)), 0)
-                       AS output_tokens
+                   {_sum(*PROMPT)} AS input_tokens,
+                   {_sum("output_tokens")} AS output_tokens
             FROM ranked r JOIN spans s ON s.trace_id = r.trace_id
             WHERE r.place = 1
             GROUP BY r.id ORDER BY r.start_ns DESC, r.id DESC LIMIT ?
@@ -147,7 +148,7 @@ class Store:
                     "failed": sum(i["error"] is not None for i in items),
                     "p50_ns": percentile(times, 50),
                     "p95_ns": percentile(times, 95),
-                    "input_tokens": sum(count(i["attributes"], "input_tokens") for i in items),
+                    "input_tokens": sum(prompt_tokens(i["attributes"]) for i in items),
                     "output_tokens": sum(count(i["attributes"], "output_tokens") for i in items),
                 }
             )
@@ -194,12 +195,22 @@ def is_trace_file(path: Path) -> bool:
     return True
 
 
+def _sum(*names: str) -> str:
+    counts = (f"CAST(json_extract(s.attributes, '$.{name}') AS INTEGER)" for name in names)
+    return f"SUM({' + '.join(f'COALESCE({n}, 0)' for n in counts)})"
+
+
 def count(attributes: dict, name: str) -> int:
     """A token count. An app that sets its own may set anything, so what is no number is 0."""
     try:
         return int(attributes.get(name) or 0)
     except (TypeError, ValueError):
         return 0
+
+
+def prompt_tokens(attributes: dict) -> int:
+    """The tokens of the whole prompt, with those read from and written to the prompt cache."""
+    return sum(count(attributes, name) for name in PROMPT)
 
 
 def percentile(ordered: list[int], p: int) -> int:
